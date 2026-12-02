@@ -103,7 +103,7 @@ LOAD_CONTAINER="openrig-testbed-load-$(node -p 'require("node:crypto").randomUUI
 printf '%s\n' "${LOAD_CONTAINER}" > "${OUT_DIR}/image-load.container-name.txt"
 IMAGE_ID="$(docker image inspect --format '{{.Id}}' "${IMAGE_TAG}")"
 load_status=0
-node "${REPO_ROOT}/scripts/scenario-executor.mjs" timeout 120 docker run --name "${LOAD_CONTAINER}" --cidfile "${LOAD_CID}" \
+node "${REPO_ROOT}/scripts/scenario-executor.mjs" timeout 120 --receipt "${OUT_DIR}/image-load.termination.json" docker run --name "${LOAD_CONTAINER}" --cidfile "${LOAD_CID}" \
   --platform "${TARGET_PLATFORM}" --network none --cap-drop ALL --security-opt no-new-privileges \
   --cpus 2 --memory 2g --memory-swap 2g --pids-limit 256 "${IMAGE_TAG}" bash -lc \
   'set -euo pipefail; trap "rig daemon stop >/dev/null 2>&1 || true" EXIT; rig --version; rig daemon start --no-kernel; curl -fsS http://127.0.0.1:7433/healthz; rig daemon status' \

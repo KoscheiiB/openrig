@@ -145,7 +145,7 @@ else if(args[0]==='run'){
   const at=args.indexOf('--name'),cid=args.indexOf('--cidfile');if(at<0||cid<0)process.exit(9);
   fs.writeFileSync(args[cid+1],id);fs.writeFileSync(marker,JSON.stringify({Id:id,Name:'/'+args[at+1],Image:image,State:{Running:process.env.LOAD_CASE==='timeout',Status:process.env.LOAD_CASE==='timeout'?'running':'exited'}}));
   if(process.env.LOAD_CASE==='timeout')setInterval(()=>{},1000);
-  else process.exit(process.env.LOAD_CASE==='failure'?7:0);
+  else process.exit(process.env.LOAD_CASE==='failure'?7:process.env.LOAD_CASE==='exit124'?124:0);
 }else if(args[0]==='inspect')console.log(JSON.stringify([JSON.parse(fs.readFileSync(marker))]));
 else if(args[0]==='kill'){
   if(args.join(' ')!=='kill --signal TERM '+id)process.exit(8);
@@ -157,7 +157,7 @@ else if(args[0]==='rm'){
   fs.unlinkSync(marker);
 }else process.exit(8);
 `, { mode: 0o755 });
-    for (const [mode, status] of [["success", 0], ["success", 0], ["failure", 7], ["timeout", 124], ["retain", 2]]) {
+    for (const [mode, status] of [["success", 0], ["success", 0], ["failure", 7], ["exit124", 124], ["timeout", 124], ["retain", 2]]) {
       const out = join(root, mode), marker = join(root, "container");
       const run = spawnSync("/bin/bash", [join(root, "scripts/build-testbed-image.sh"), out], {
         env: { PATH: `${join(root, "bin")}:/usr/bin:/bin`, HOME: root, TMPDIR: root, LOAD_CASE: mode, FAKE_CONTAINER: marker },
@@ -165,6 +165,9 @@ else if(args[0]==='rm'){
       });
       assert.equal(run.status, status, `${mode}: ${run.stderr}`);
       assert.equal(Number(readFileSync(join(out, "image-load.exit-code.txt"), "utf8")), mode === "retain" ? 0 : status);
+      const termination = JSON.parse(readFileSync(join(out, "image-load.termination.json"), "utf8"));
+      assert.equal(termination.exitCode, mode === "retain" ? 0 : status);
+      assert.equal(termination.reason, mode === "timeout" ? "deadline" : "exit");
       assert.match(readFileSync(join(out, "image-load.container-name.txt"), "utf8"), /^openrig-testbed-load-/);
       assert.equal(existsSync(marker), mode === "retain", `${mode}: only confirmed removal clears the container`);
       assert.equal(existsSync(join(out, "image-load.cid")), mode === "retain", `${mode}: cidfile follows confirmed removal`);
