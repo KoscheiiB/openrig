@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -124,6 +125,38 @@ test("candidate binding: only the canonical verdict path may be present and the 
   const verdict = JSON.parse(readFileSync(verdictPath, "utf8"));
   assert.equal(verdict.candidateSha, head);
   assert.equal(verdict.gate, "pass");
+});
+
+test("candidate binding: actual CLI writes advisory resource observations only for real legs", async () => {
+  const root = makeRepo();
+  const fakeBin = mkdtempSync(join(tmpdir(), "gate-resource-npm-"));
+  try {
+    const fakeNpm = join(fakeBin, "npm");
+    const marker = join(fakeBin, "calls");
+    write(fakeNpm, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$OPENRIG_TEST_MARKER"\nexit 0\n');
+    chmodSync(fakeNpm, 0o755);
+    const verdictPath = join(root, "gate-lane-verdict.json");
+    const result = await runGate(root, {
+      OPENRIG_GATE_LANE_SMOKE: "0",
+      OPENRIG_TEST_MARKER: marker,
+      PATH: `${fakeBin}:${process.env.PATH}`,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(marker, "utf8"), "run lint\nrun test\n");
+    const real = JSON.parse(readFileSync(verdictPath, "utf8"));
+    assert.equal(real.smoke, false);
+    assert.equal(real.legs.length, 2);
+    for (const leg of real.legs) {
+      assert.equal(leg.cgroupObservation.scope, "current-cgroup-includes-other-work");
+      assert.ok(["observed", "unavailable", "scope-changed"].includes(leg.cgroupObservation.status));
+    }
+    const smoke = await runGate(root);
+    assert.equal(smoke.status, 0, smoke.stderr);
+    assert.ok(JSON.parse(readFileSync(verdictPath, "utf8")).legs.every(leg => !("cgroupObservation" in leg)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
 });
 
 test("candidate binding: HEAD drift during the gate refuses before writing a verdict", async () => {

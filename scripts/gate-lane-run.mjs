@@ -5,6 +5,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { resolveGateWithLedger, renderLedgerState } from "./gate-lane-ledger.mjs";
+import { compareCgroupSamples } from "./gate-cgroup-observation.mjs";
 
 /**
  * SOURCE-TRUTH hygiene: remove the vendored daemon bundle at packages/cli/daemon before the legs run.
@@ -49,7 +50,8 @@ export function renderRefusal(result, port) {
  * went best-effort experimental at the 0.5.0 TUI pivot and releases must not spend gate time or
  * block on it. `npm run test:ui` still exists for manual runs; it gates nothing.
  */
-export async function runLegs(exec) {
+export async function runLegs(exec, sampleCgroup) {
+  const sample = () => { try { return sampleCgroup(); } catch { return null; } };
   const specs = [
     { name: "typecheck", cmd: "npm run lint" },      // tsc ×4 (incl. P9 typecheck:prep)
     { name: "vitest", cmd: "npm run test" },          // test:repo + supported workspaces (no packages/ui)
@@ -58,10 +60,13 @@ export async function runLegs(exec) {
   for (const s of specs) {
     // Per-leg wall-clock (ms) — the discriminator a whole-run total hides: a MIXED-mode run (some legs
     // real, some smoked/skipped) still sums into a plausible band, but the skipped legs show ~0ms here.
+    const before = sampleCgroup ? sample() : null;
     const t0 = Date.now();
     const r = await exec(s.cmd);
     const durationMs = Date.now() - t0;
-    legs.push({ name: s.name, cmd: s.cmd, ok: !!r.ok, code: r.code ?? null, durationMs });
+    legs.push({ name: s.name, cmd: s.cmd, ok: !!r.ok, code: r.code ?? null, durationMs,
+      ...(sampleCgroup ? { cgroupObservation: compareCgroupSamples(before, sample()) } : {}),
+    });
   }
   return legs;
 }
@@ -124,11 +129,11 @@ export function buildVerdict({ legs, foreignLoad, startedAt, endedAt, ledger = [
  * this to produce the sealed verdict; the test calls the SAME function, so its negative control guards
  * the shipped path rather than a lookalike.
  */
-export async function runGate({ smoke, realExec, foreignLoad, startedAt, ledger = [], cutCeiling }) {
+export async function runGate({ smoke, realExec, foreignLoad, startedAt, ledger = [], cutCeiling, sampleCgroup }) {
   const exec = smoke
     ? async (cmd) => { console.log(`[smoke] skip: ${cmd}`); return { ok: true, code: 0 }; }
     : realExec;
-  const legs = await runLegs(exec);
+  const legs = await runLegs(exec, smoke ? undefined : sampleCgroup);
   const endedAt = new Date().toISOString();
   return buildVerdict({ legs, foreignLoad, startedAt, endedAt, ledger, now: endedAt, cutCeiling, smoke });
 }

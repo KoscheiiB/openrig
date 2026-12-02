@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { acquireGateLane, GATE_LANE_PORT } from "./gate-lane-lock.mjs";
 import { renderRefusal, runGate, observeForeignLoad, cleanStaleVendoredBundle } from "./gate-lane-run.mjs";
 import { checkDependencyRoot } from "./gate-lane-hermeticity.mjs";
+import { sampleCurrentCgroup } from "./gate-cgroup-observation.mjs";
 
 const RUNTIME_DIR = (() => { const d = join(tmpdir(), "openrig-gate"); mkdirSync(d, { recursive: true }); return d; })();
 const HOLDER_INFO = join(RUNTIME_DIR, "gate-lane.holder.json");
@@ -147,7 +148,7 @@ async function main() {
     // SELF-DESCRIBING verdict via the ONE wiring origin (gate-lane-run.mjs:runGate): the SAME SMOKE
     // picks the executor AND flows into the verdict, so the two can never disagree. The gate's own
     // negative-control test calls THIS SAME runGate — it guards this shipped path, not a lookalike.
-    const verdict = await runGate({ smoke: SMOKE, realExec, foreignLoad, startedAt, ledger, cutCeiling });
+    const verdict = await runGate({ smoke: SMOKE, realExec, foreignLoad, startedAt, ledger, cutCeiling, sampleCgroup: sampleCurrentCgroup });
     const endingSha = readCandidateSha(repoRoot);
     if (endingSha !== candidateSha) {
       throw new Error(`candidate HEAD changed during gate (started ${candidateSha}, ended ${endingSha})`);

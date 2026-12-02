@@ -32,6 +32,17 @@ suite. Both sets are readable in the root `package.json` scripts.
 
 ## Advisory lane
 
+The local gate receipt records advisory cgroup v2 observations before and after
+each real leg on Linux. CPU usage and memory pressure are cumulative counter
+deltas; current memory, lifetime scope peak and swap are snapshots in bytes.
+The controller's scope can contain unrelated work. These values are not
+exclusive gate CPU or memory consumption, a host utilization percentage, or
+proof of continuous scope membership. A changed/unverified scope, missing
+controller or reset counter is reported as unavailable rather than zero.
+The receipt excludes raw cgroup paths and does not alter limits or the gate
+verdict. Smoke runs do not sample.
+
+
 | Lane | Command | Meaning |
 |---|---|---|
 | Portability report | `node scripts/portability-report.mjs` | lists added lines with machine-specific values; findings don't fail it by default, and `--strict` exits 1 when it finds any. The workflow (`.github/workflows/portability-report.yml`) runs it without `--strict`. |
