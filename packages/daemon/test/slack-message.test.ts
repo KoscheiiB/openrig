@@ -74,6 +74,11 @@ describe("Slice-11 outbound message — content hygiene (item 7)", () => {
     expect(out).not.toContain("sk-ant");
     expect(out).not.toContain("b".repeat(30));
   });
+
+  it("redactSecrets leaves a literal [REDACTED] in the message as it was", () => {
+    expect(redactSecrets("the log said [REDACTED] here")).toBe("the log said [REDACTED] here");
+    expect(redactSecrets(`[REDACTED] then sk-ant-api03-${"a".repeat(40)}`)).toBe("[REDACTED] then [redacted-secret]");
+  });
 });
 
 describe("#47 evidence link boundaries", () => {

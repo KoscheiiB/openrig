@@ -47,13 +47,13 @@ export const TRANSCRIPT_SECRET_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
- * Replace each credential match with the literal `[REDACTED]`, keeping everything around it, and the pattern's
+ * Replace each credential match with `marker` (`[REDACTED]` unless a caller names another), keeping everything around it, and the pattern's
  * first capture group when it has one. Pure function; no side effects.
  */
-export function redactTranscriptContent(text: string): string {
+export function redactTranscriptContent(text: string, marker = "[REDACTED]"): string {
   let out = text;
   for (const pattern of TRANSCRIPT_SECRET_PATTERNS) {
-    out = out.replace(pattern, (_match, kept: unknown) => `${typeof kept === "string" ? kept : ""}[REDACTED]`);
+    out = out.replace(pattern, (_match, kept: unknown) => `${typeof kept === "string" ? kept : ""}${marker}`);
   }
   return out;
 }

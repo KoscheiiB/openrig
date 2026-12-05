@@ -450,7 +450,7 @@ interface StartupContextSeat {
  */
 async function buildStartupContextCheck(deps: DoctorDeps, daemonBase: string): Promise<DoctorCheck> {
   const name = "startup_context";
-  let seats: StartupContextSeat[] | null = null;
+  let seats = null as StartupContextSeat[] | null;
   try {
     await fetchWithTimeout((deps.fetch ?? globalThis.fetch) as typeof fetch, `${daemonBase}/api/seat/startup-report`, {}, {
       timeoutMs: deps.ownerReportTimeoutMs ?? DOCTOR_HTTP_TIMEOUT_MS,
@@ -463,18 +463,17 @@ async function buildStartupContextCheck(deps: DoctorDeps, daemonBase: string): P
     });
   } catch { /* no daemon, or one from before this route */ }
   if (!seats) return { name, status: "skipped", message: "The daemon didn't report what its Claude seats load at start (it isn't running, or it's older than this check)." };
-  const reports: StartupContextSeat[] = seats;
-  if (reports.length === 0) return { name, status: "skipped", message: "No Claude seats in an active rig." };
-  const lines = reports.map((report) => {
+  if (seats.length === 0) return { name, status: "skipped", message: "No Claude seats in an active rig." };
+  const lines = seats.map((report) => {
     const largest = report.topSources.map((source) => `${source.name} ${source.bytes}`).join(", ");
     const limit = report.overLimit ? `; OVER its limit of ${report.limitBytes} bytes, trim ${report.trim?.source}` : "";
     return `${report.seat.logicalId}@${report.seat.rigName}: about ${report.estimatedTokens} tokens (${report.totalBytes} bytes); largest: ${largest || "none"}${limit}`;
   });
-  const over = reports.filter((report) => report.overLimit).length;
+  const over = seats.filter((report) => report.overLimit).length;
   return over === 0
-    ? { name, status: "pass", message: `${reports.length} Claude seat(s) at start (estimate: bytes / 4):\n       ${lines.join("\n       ")}` }
+    ? { name, status: "pass", message: `${seats.length} Claude seat(s) at start (estimate: bytes / 4):\n       ${lines.join("\n       ")}` }
     : {
-      name, status: "warn", message: `${over} of ${reports.length} Claude seat(s) over their start-up limit (estimate: bytes / 4):\n       ${lines.join("\n       ")}`,
+      name, status: "warn", message: `${over} of ${seats.length} Claude seat(s) over their start-up limit (estimate: bytes / 4):\n       ${lines.join("\n       ")}`,
       fix: "Trim the named source, or raise startup_context_limit_bytes in the rig spec or on the member. rig seat startup-report <seat> lists every source.",
     };
 }
