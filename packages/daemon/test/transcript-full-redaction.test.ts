@@ -67,6 +67,14 @@ describe("a credential wrapped across the rows of a pane", () => {
     }
   });
 
+  it("masks a later token when an earlier one is found only with every row break closed", () => {
+    const rows = `a sk-FakeFake\nFakeFakeFake rest of the line\nBearer\n${"Fake".repeat(8)}\n`;
+    const out = redactWrappedContent(rows, "something else");
+    expect(out).not.toContain("Fake");
+    expect(out).toContain("rest of the line");
+    expect(out.split("\n")).toHaveLength(rows.split("\n").length);
+  });
+
   it("says whether the rows read and the joined read hold the same visible characters", () => {
     expect(wrappedReadsAgree("ab\ncd\n", "abcd")).toBe(true);
     expect(wrappedReadsAgree("ab\ncd\n", "abce")).toBe(false);

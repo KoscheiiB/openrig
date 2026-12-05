@@ -93,7 +93,7 @@ export function redactWrappedContent(rows: string, joined: string | null): strin
     const width = Math.max(...lines.map((line) => line.length));
     const closed = lines.join("");
     const closedAtFullRows = lines.map((line, i) => (i < lines.length - 1 && line.length < width ? `${line} ` : line)).join("");
-    return redactMatches(redactMatches(rows, closed), closedAtFullRows);
+    return redactMatches(rows, closed, closedAtFullRows);
   }
   return redactMatches(rows, joined);
 }
@@ -105,14 +105,17 @@ export function wrappedReadsAgree(rows: string, joined: string | null): boolean 
   return rowAt.length === joinedAt.length && rowAt.every((at, i) => rows[at] === joined[joinedAt[i]!]);
 }
 
-function redactMatches(rows: string, joined: string): string {
-  const rowAt = visibleAt(rows), joinedAt = visibleAt(joined);
+function redactMatches(rows: string, ...joinedReads: string[]): string {
+  const rowAt = visibleAt(rows);
   const spans: Array<[number, number]> = [];
-  for (const pattern of TRANSCRIPT_SECRET_PATTERNS) {
-    for (const match of joined.matchAll(pattern)) {
-      const start = match.index + (typeof match[1] === "string" ? match[1].length : 0);
-      const from = firstAtOrAfter(joinedAt, start), to = firstAtOrAfter(joinedAt, match.index + match[0].length);
-      if (from < to) spans.push([from, to]);
+  for (const joined of joinedReads) {
+    const joinedAt = visibleAt(joined);
+    for (const pattern of TRANSCRIPT_SECRET_PATTERNS) {
+      for (const match of joined.matchAll(pattern)) {
+        const start = match.index + (typeof match[1] === "string" ? match[1].length : 0);
+        const from = firstAtOrAfter(joinedAt, start), to = firstAtOrAfter(joinedAt, match.index + match[0].length);
+        if (from < to) spans.push([from, to]);
+      }
     }
   }
   spans.sort((a, b) => a[0] - b[0]);
