@@ -113,6 +113,10 @@ export class PodBundleAssembler {
       this.collectRigFile(composeFile, opts.rigRoot, opts.outputDir, collectedFiles);
     }
 
+    if (rigSpec.sharedGuidanceFile) {
+      this.collectDeclaredFile(rigSpec.sharedGuidanceFile, "shared_guidance_file", "the rig", opts.rigRoot, opts.outputDir, collectedFiles);
+    }
+
     // 2c. Rig startup files
     this.collectStartupFiles(rigSpec.startup, opts.rigRoot, opts.outputDir, collectedFiles);
 
@@ -120,6 +124,9 @@ export class PodBundleAssembler {
     for (const pod of rigSpec.pods) {
       // Pod startup files
       this.collectStartupFiles(pod.startup, opts.rigRoot, opts.outputDir, collectedFiles);
+      if (pod.guidanceFile) {
+        this.collectDeclaredFile(pod.guidanceFile, "guidance_file", `pod ${pod.id}`, opts.rigRoot, opts.outputDir, collectedFiles);
+      }
 
       for (const member of pod.members) {
         // Member startup files
@@ -250,14 +257,20 @@ export class PodBundleAssembler {
     return { manifest, collectedFiles, ...(warnings.length > 0 ? { warnings } : {}) };
   }
 
-  private collectMemberAdditions(member: { agentFile?: string; appendSystemPromptFile?: string; pluginDirs?: string[] }, seat: string,
+  private collectDeclaredFile(relPath: string, key: string, owner: string, rigRoot: string, outputDir: string, collected: string[]): void {
+    const absPath = nodePath.resolve(rigRoot, relPath);
+    if (!this.fs.exists(absPath)) throw new Error(`Declared ${key} not found for ${owner}: ${relPath} (resolved to ${absPath}).`);
+    this.collectRigFile(relPath, rigRoot, outputDir, collected);
+  }
+
+  private collectMemberAdditions(member: { agentFile?: string; appendSystemPromptFile?: string; guidanceFile?: string; pluginDirs?: string[] }, seat: string,
     rigRoot: string, outputDir: string, collected: string[]): void {
     const declared = (relPath: string, key: string): string => {
       const absPath = nodePath.resolve(rigRoot, relPath);
       if (!this.fs.exists(absPath)) throw new Error(`Declared ${key} not found for member ${seat}: ${relPath} (resolved to ${absPath}).`);
       return absPath;
     };
-    for (const [relPath, key] of [[member.agentFile, "agent_file"], [member.appendSystemPromptFile, "append_system_prompt_file"]] as const) {
+    for (const [relPath, key] of [[member.agentFile, "agent_file"], [member.appendSystemPromptFile, "append_system_prompt_file"], [member.guidanceFile, "guidance_file"]] as const) {
       if (!relPath) continue;
       declared(relPath, key);
       this.collectRigFile(relPath, rigRoot, outputDir, collected);

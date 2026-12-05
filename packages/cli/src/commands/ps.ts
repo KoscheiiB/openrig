@@ -110,6 +110,8 @@ export interface NodeEntry {
     activityHooks?: string[] };
   /** Configured literal argv prefix wrapping local built-in Pi/Codex launches; omitted when absent. */
   launchWrapper?: string[];
+  /** The guidance files (as the spec wrote them, in launch order) this Claude seat's prompt was built from. */
+  guidanceFiles?: string[];
   /** Slice 15 — `has-work-to-do` primitive. Derived from queue_items;
    *  NEVER derived from terminalActive. */
   hasAssignedWork?: boolean;
@@ -244,6 +246,7 @@ const ALLOWED_NODE_FIELDS = new Set([
   "configuredAccount",
   "communityHarness",
   "launchWrapper",
+  "guidanceFiles",
   "model",
   "modelObservation",
   "remoteControl",
@@ -810,6 +813,7 @@ export function compactNodeProjection(nodes: NodeEntry[]): Array<Record<string, 
       runtime: n.runtime ?? null,
       ...(n.communityHarness ? { communityHarness: n.communityHarness } : {}),
       ...(n.launchWrapper?.length ? { launchWrapper: n.launchWrapper } : {}),
+      ...(n.guidanceFiles?.length ? { guidanceFiles: n.guidanceFiles } : {}),
       model: n.model ?? null,
       // Compact tuple: [literal model, evidence source, native record time].
       // Full JSON / --fields retain the complete labelled object and occupant generation.
@@ -1078,7 +1082,7 @@ contextUsage.percent, contextUsage.state (with --nodes). Other keys are rejected
 activeCount, hasWorkCount, attentionCount, status, lifecycleState, uptime,
 latestSnapshot.
 --fields accepts (node-level, with --nodes): rigId, rigName, logicalId, podId,
-podNamespace, hostSelfId, canonicalSessionName, nodeKind, runtime, configuredAccount, communityHarness, launchWrapper, model, sessionStatus,
+podNamespace, hostSelfId, canonicalSessionName, nodeKind, runtime, configuredAccount, communityHarness, launchWrapper, guidanceFiles, model, sessionStatus,
 intentionallyStopped, standbyStopped, startupStatus, restoreOutcome, lifecycleState, tmuxAttachCommand,
 resumeCommand, resumeCommandLabel, latestError, terminalActive, hasAssignedWork,
 assignedWorkCount, pendingWorkCount, inProgressWorkCount, blockedWorkCount,

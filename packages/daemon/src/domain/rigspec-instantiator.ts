@@ -2835,9 +2835,16 @@ export class PodRigInstantiator {
       // none removes an earlier request. A missing or refused source fails this seat by name; the rest still launch.
       // #2044 — its plugin channels are recorded beside them (names only, nothing copied).
       const beside = (path: string) => nodePath.resolve(input.rigRoot, path);
+      // Guidance files join the prompt in launch order: the rig's shared file, then the member's own or else its pod's.
+      const guidanceFiles = [
+        ...(input.rigSpec.sharedGuidanceFile ? [{ kind: "shared_guidance" as const, ref: input.rigSpec.sharedGuidanceFile }] : []),
+        ...(input.member.guidanceFile ? [{ kind: "member_guidance" as const, ref: input.member.guidanceFile }]
+          : input.pod.guidanceFile ? [{ kind: "pod_guidance" as const, ref: input.pod.guidanceFile }] : []),
+      ].map((entry) => ({ ...entry, file: beside(entry.ref) }));
       const prepared = input.keepRecordedAdditions ? { ok: true as const, notes: [] } : prepareSeatLaunchAdditions(seatSkills, {
         ...(input.member.agentFile ? { agentFile: beside(input.member.agentFile) } : {}),
-        ...(input.member.appendSystemPromptFile ? { appendSystemPromptFile: beside(input.member.appendSystemPromptFile) } : {}),
+        ...(input.member.appendSystemPromptFile ? { appendSystemPromptFile: beside(input.member.appendSystemPromptFile), appendSystemPromptRef: input.member.appendSystemPromptFile } : {}),
+        ...(guidanceFiles.length > 0 ? { guidanceFiles } : {}),
         ...(input.member.pluginDirs?.length ? { pluginDirs: input.member.pluginDirs.map(beside) } : {}),
         ...(input.member.pluginChannels?.length ? { pluginChannels: input.member.pluginChannels } : {}),
       });
@@ -2846,7 +2853,7 @@ export class PodRigInstantiator {
       const linked = !prepared.ok && prepared.code === "seat_storage_refused" ? seatSkillLocation(seatSkills).refuseMutation?.() : undefined;
       if (!prepared.ok && !linked) return { status: "failed", error: prepared.message, sessionName: canonicalSessionName };
       if (linked) {
-        const asked = [input.member.agentFile, input.member.appendSystemPromptFile, ...(input.member.pluginDirs ?? []), ...(input.member.pluginChannels ?? [])].filter((ref): ref is string => !!ref);
+        const asked = [input.member.agentFile, input.member.appendSystemPromptFile, ...guidanceFiles.map((entry) => entry.ref), ...(input.member.pluginDirs ?? []), ...(input.member.pluginChannels ?? [])].filter((ref): ref is string => !!ref);
         for (const ref of asked) keptSkillWarnings.push(`seat_launch_addition_not_delivered: ${ref}: ${linked}; the seat starts without it`);
       }
       keptSkillWarnings.push(...(prepared.ok ? prepared.notes ?? [] : []));

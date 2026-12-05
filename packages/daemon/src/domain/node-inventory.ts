@@ -17,6 +17,8 @@ import { SeatIdentityStore } from "./seat-identity-store.js";
 import { buildOrientedMap } from "./startup-proof.js";
 import { getLatestStartupFailedEvent } from "./startup-orchestrator.js";
 import type { RuntimeAdapter } from "./runtime-adapter.js";
+import { seatGuidanceFiles } from "./seat-launch-additions.js";
+import { seatSkillPaths } from "./seat-skill-storage.js";
 import type { ContextUsageStore } from "./context-usage-store.js";
 import type { TranscriptStore } from "./transcript-store.js";
 import type { AgentActivityStore } from "./agent-activity-store.js";
@@ -1019,6 +1021,17 @@ interface InventoryBuildContext {
   customPolicyCache: Map<string, string | null>;
 }
 
+/** The guidance files a Claude seat's prompt was built from, read from its seat storage; nothing for any other seat. */
+function seatGuidanceFilesField(row: InventoryRow): { guidanceFiles?: string[] } {
+  if (row.runtime !== "claude-code") return {};
+  try {
+    const files = seatGuidanceFiles(seatSkillPaths({ rigId: row.rig_id, logicalId: row.logical_id, runtime: row.runtime }));
+    return files.length > 0 ? { guidanceFiles: files } : {};
+  } catch {
+    return {};
+  }
+}
+
 interface ProjectedNodeInventoryItem {
   entry: NodeInventoryEntry;
   codexResolution?: CodexResumeResolution;
@@ -1143,6 +1156,7 @@ function buildInventoryItem(
     configuredAccount: configuredAccount(row.runtime, Boolean(row.has_claude_token_ref), row.claude_token_ref, row.account_home),
     ...(communityHarnessOf(row.session_community_harness, row.runtime) ? { communityHarness: communityHarnessLabel(row.runtime!, undefined, { resumeType: row.resume_type, resumeToken: row.resume_token, resumeProvenance: row.resume_provenance ?? null, runner: recordedRunner(row.session_community_runner), activityHooks: recordedActivityHooks(row.session_community_hooks) }) } : {}),
     ...(launchWrapper ? { launchWrapper } : {}),
+    ...seatGuidanceFilesField(row),
     sessionStatus,
     storedSessionStatus: row.session_status,
     ...(externallyAttached ? { externalAttachment: { liveness: "unknown" as const, ...lastOwnQueueAction(db, row.session_name) } } : {}),

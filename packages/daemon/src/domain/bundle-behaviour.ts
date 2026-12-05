@@ -244,7 +244,11 @@ export function describeBundleBehaviour(input: DescribeBundleInput): BundleBehav
         // OPR.0.7.0.9: a Claude member's own agent, prompt file and plugin folders, copied into its seat storage (never the
         // project) and passed to its launches. A source the archive doesn't hold is unknown here, not present or absent.
         if (runtime === "claude-code") {
-          const additions: Array<[kind: string, field: string, ref: unknown, dest: (ref: string) => string]> = [
+          const additions: Array<[kind: string, field: string, ref: unknown, dest: (ref: string) => string, fieldPath?: string]> = [
+            // Guidance files join the one prompt file, in launch order: the rig's shared file, then the member's or else its pod's.
+            ["launch_guidance", "shared_guidance_file", rig.shared_guidance_file, () => "additions/system-prompt.md", "shared_guidance_file"],
+            ...(text(member.guidance_file) ? [["launch_guidance", "guidance_file", member.guidance_file, () => "additions/system-prompt.md"] as [string, string, unknown, (ref: string) => string]]
+              : [["launch_guidance", "guidance_file", pod.guidance_file, () => "additions/system-prompt.md", `pods.${pod.id}.guidance_file`] as [string, string, unknown, (ref: string) => string, string]]),
             // Named as Claude registers it: the agent's frontmatter name when the archive holds the file, else its file name.
             ["launch_agent", "agent_file", member.agent_file, (ref) => {
               const front = files.get(memberPath(rigRoot, ref) ?? "")?.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
@@ -254,9 +258,9 @@ export function describeBundleBehaviour(input: DescribeBundleInput): BundleBehav
             ["launch_system_prompt", "append_system_prompt_file", member.append_system_prompt_file, () => "additions/system-prompt.md"],
             ...list(member.plugin_dirs).map((dir) => ["launch_plugin_dir", "plugin_dirs", dir, (ref: string) => `additions/plugins/${seatAdditionPluginFolder(ref)}`] as [string, string, unknown, (ref: string) => string]),
           ];
-          for (const [kind, field, ref, dest] of additions) {
+          for (const [kind, field, ref, dest, fieldPath] of additions) {
             if (!text(ref)) continue;
-            const fact = fileFact(seat, kind, String(ref), rigRoot, [{ path: rigPath, field: `pods.${pod.id}.members.${member.id}.${field}` }]);
+            const fact = fileFact(seat, kind, String(ref), rigRoot, [{ path: rigPath, field: fieldPath ?? `pods.${pod.id}.members.${member.id}.${field}` }]);
             view.toldFiles.push(fact);
             // A member plugin folder loads like any plugin (through CLAUDE_CODE_PLUGIN_DIRS), so its hooks run too.
             if (kind === "launch_plugin_dir") { view.alsoRuns.push({ ...fact, trigger: "if selected runtime supports and loads this resource" }); hooks(fact); }

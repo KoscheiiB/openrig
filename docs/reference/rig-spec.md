@@ -177,6 +177,7 @@ edges:
 | `name` | string | yes | — | Rig name. Used in session naming (`{pod}-{member}@{name}`), snapshot identification, and spec library lookup. `rig up <spec> --name <rig>` launches the spec under another name instead (see below). |
 | `summary` | string | no | — | Human-readable description. Shown in the spec library, review surfaces and `rig specs preview` (in `rig specs show` only with `--json`). |
 | `culture_file` | string | no | — | Relative path to a rig-wide culture/constitution file. Must be a safe relative path (no `..`, no absolute). |
+| `shared_guidance_file` | string | no | - | Claude seats only. A guidance file beside the spec, appended to the system prompt of every Claude seat in the rig, ahead of the seat's pod or member guidance; see [Guidance per pod or member](#guidance-per-pod-or-member). A safe relative path, like `culture_file`. |
 | `non_interruptive` | boolean | no | — | Pod-aware rig launch-warning default. With full-bypass Claude/Codex seats, true accepts or hides supported harness warnings using launch flags. Explicit CLI choices override this field; this field overrides the machine default. It does not grant permissions, change native settings files, or bypass login. |
 | `seat_slice` | string | no | — | Linux/systemd hosts only, opt-in. `rig` starts every seat the rig launches, with or without `process_limits`, in a systemd user scope beneath the rig's own slice, `openrigseats-<rig>.slice` under `openrigseats.slice`, so a weight you set on that slice in your user manager covers the whole rig. `rig` is the only value; omit the key to keep today's launch paths. OpenRig sets no CPU weight. See "Seat grouping by rig" below. |
 | `permission_policy` | string | no | — | Permission policy attached to the rig. Either a built-in (`builtin:locked`, `builtin:standard`, `builtin:open`, `builtin:yolo`, `builtin:auto`) or a safe relative path to a custom policy file (resolved from this spec's directory; no `..`, no absolute, no empty segments, each segment `[A-Za-z0-9][A-Za-z0-9._-]*`), or `none`, a recorded choice of the floor. Absent uses the default floor with the scoped team launch allowances described below. A bare built-in name such as `yolo` is refused ("use 'builtin:yolo'"), and so is an explicit `null`. A custom file that is missing, unreadable or invalid isn't a validation error: it resolves to the floor, and preflight warns. A member may set its own `permission_policy` (not on a terminal member), which takes precedence over the rig-level one; there is no pod level. See "Attaching a permission policy" below. |
@@ -1260,6 +1261,40 @@ to the file, not only OpenRig's blocks. Running `rig down` on a rig that still u
 the default is not a substitute: it strips every OpenRig block from that
 directory's `CLAUDE.md`, including blocks written by other rigs.
 
+### Guidance per pod or member
+
+Claude reads the project's `CLAUDE.md` for every seat that starts in that project, so text meant for one role is paid
+for by every seat. Guidance files let a spec keep that text out of `CLAUDE.md`: each seat loads only the shared file
+and its own pod's or member's file.
+
+```yaml
+shared_guidance_file: guidance/shared.md
+pods:
+  - id: build
+    guidance_file: guidance/build.md
+    members:
+      - id: lead
+        guidance_file: guidance/lead.md
+```
+
+- A Claude seat's launch appends, in this order: the rig's `shared_guidance_file`, then the member's `guidance_file`
+  (or, when it has none, its pod's), then the member's `append_system_prompt_file`.
+- Claude takes one `--append-system-prompt-file`, so a seat with any guidance gets one generated file,
+  `additions/system-prompt.md` in its own seat storage, holding the files in that order separated by a blank line. A
+  seat with none keeps today's plain copy of its `append_system_prompt_file`, and a spec with none of these keys
+  launches exactly as before.
+- The paths are checked like `append_system_prompt_file`: a path that is absolute or contains `..` fails validation,
+  and a file that is missing at launch fails that seat by name (`addition_missing`). Files travel in rig bundles.
+- Only Claude seats take guidance. A member-level `guidance_file` on any other runtime fails validation naming the key.
+  `shared_guidance_file` and a pod's `guidance_file` are skipped for the pod's non-Claude members, which load their own
+  guidance through their runtime's own instruction file (`AGENTS.md`).
+- The generated file is written at a seat's fresh launch. A restore or resume keeps the file the seat started with, so
+  an edit to a guidance file reaches a seat at its next fresh launch (or `rig up` of the changed spec), and Claude keeps
+  the prompt a conversation started with until compaction or a new conversation.
+- `rig ps --nodes --json` lists the files a seat's prompt was built from as `guidanceFiles`, in launch order, as the
+  spec wrote them. A seat with none has no such field.
+- Keep the project `CLAUDE.md` to rules every seat shares, and put role text in the pod or member files.
+
 ---
 
 ## Pod
@@ -1271,6 +1306,7 @@ directory's `CLAUDE.md`, including blocks written by other rigs.
 | `summary` | string | no | — | Pod description. |
 | `continuity_policy` | ContinuityPolicy | no | — | Pod-level continuity/restore policy, validated and stored with the pod (see "Continuity Policy"). |
 | `startup` | StartupBlock | no | — | Pod-level startup files and actions. Applied to all members in this pod via the startup layering model. |
+| `guidance_file` | string | no | - | Claude seats only. A guidance file beside the spec, appended to the system prompt of every Claude member of this pod that has no `guidance_file` of its own; see [Guidance per pod or member](#guidance-per-pod-or-member). A safe relative path. |
 | `cold_start` | boolean | no | `false` | Pod-level default for member `cold_start` (queue-driven cold start). A member's own value, including an explicit `false`, wins. See [Queue-driven cold start](#queue-driven-cold-start). |
 | `members` | Member[] | yes | — | The pod's members. It must be an array; validation doesn't refuse an empty one. |
 | `edges` | PodLocalEdge[] | no | `[]` | Edges between members within this pod. Must use unqualified member IDs (not `pod.member`). |
@@ -1310,6 +1346,7 @@ directory's `CLAUDE.md`, including blocks written by other rigs.
 | `env` | map | no | — | Launch environment for this seat, laid over the rig's `env`. Same rules as the rig-level field. Valid on terminal members too. See "Launch environment" below. |
 | `agent_file` | string | no | — | Claude members only. A Claude agent definition (a `.md` file with `name` in its frontmatter) for this seat. It's copied into the seat's own storage and launched as `--agent openrig:<name>`. A path beside the spec: no `..`, not absolute. |
 | `append_system_prompt_file` | string | no | — | Claude members only. A prompt file appended to Claude's system prompt for this seat. It's copied into the seat's own storage and passed as `--append-system-prompt-file`. A path beside the spec. |
+| `guidance_file` | string | no | - | Claude members only. This seat's own guidance file; it replaces the pod's `guidance_file` for this seat. The rig's `shared_guidance_file` still comes first. See [Guidance per pod or member](#guidance-per-pod-or-member). A path beside the spec: no `..`, not absolute. |
 | `plugin_dirs` | list | no | — | Claude members only. Claude plugin folders for this seat, each copied into the seat's own storage and loaded through `CLAUDE_CODE_PLUGIN_DIRS`. Paths beside the spec. Each is copied under its folder name, so two folders with the same name are refused; an empty list is none. A missing file or folder fails that seat's launch by name. `rig bundle create` carries all three; `rig export` names a seat whose additions it doesn't carry. |
 | `plugin_channels` | list | no | — | Claude members only. Plugin channels this agent registers for, as `plugin:<name>@<marketplace>` entries, passed as one `--channels` on every launch; see [Claude plugin channels](#claude-plugin-channels-runtime-claude-code). |
 | `role` | string | no | — | The seat's role, letters, digits, `_`, `.` and `-`. Not valid on terminal members. |

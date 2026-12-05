@@ -41,6 +41,7 @@ import type { TmuxAdapter } from "../src/adapters/tmux.js";
 import type { RigSpec } from "../src/domain/types.js";
 import { seatSkillPaths } from "../src/domain/seat-skill-storage.js";
 import { seatLaunchAdditions } from "../src/domain/seat-launch-additions.js";
+import { getNodeInventory } from "../src/domain/node-inventory.js";
 
 function mockTmux(): TmuxAdapter {
   return {
@@ -739,6 +740,89 @@ profiles:
       const qa = result.result.nodes.find((n) => n.logicalId === "dev.qa");
       expect(JSON.stringify(qa)).toMatch(/addition_missing: .*claude\/missing\.md/);
       expect(JSON.stringify(qa)).not.toContain("addition_missing: addition_missing");
+    } finally {
+      if (savedHome === undefined) delete process.env["OPENRIG_HOME"]; else process.env["OPENRIG_HOME"] = savedHome;
+      db?.close(); fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("pods with different guidance files start seats with different prompt text beside the shared file; a member's own file replaces its pod's (#62)", async () => {
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), "instantiator-guidance-"));
+    const savedHome = process.env["OPENRIG_HOME"];
+    let db: ReturnType<typeof createFullTestDb> | undefined;
+    try {
+      process.env["OPENRIG_HOME"] = nodePath.join(root, "home");
+      const installed = nodePath.join(root, "installed");
+      const project = nodePath.join(root, "project");
+      for (const dir of ["agents/impl", "guidance"]) fs.mkdirSync(nodePath.join(installed, dir), { recursive: true });
+      fs.mkdirSync(project);
+      fs.writeFileSync(nodePath.join(installed, "agents/impl/agent.yaml"), 'name: impl\nversion: "1.0"\nprofiles:\n  default:\n    uses: {}\n');
+      fs.writeFileSync(nodePath.join(installed, "guidance/shared.md"), "Shared rules.\n");
+      fs.writeFileSync(nodePath.join(installed, "guidance/build.md"), "Build pod rules.\n");
+      fs.writeFileSync(nodePath.join(installed, "guidance/review.md"), "Review pod rules.\n");
+      fs.writeFileSync(nodePath.join(installed, "guidance/own.md"), "Own rules.\n");
+      fs.writeFileSync(nodePath.join(installed, "guidance/house.md"), "House rules.\n");
+      const fixture = setup(undefined, undefined, undefined, undefined, undefined, {
+        fsOps: { readFile: (p: string) => fs.readFileSync(p, "utf8"), exists: fs.existsSync },
+      });
+      db = fixture.db;
+      const member = { id: "impl", agentRef: "local:agents/impl", profile: "default", runtime: "claude-code", cwd: project };
+      const rig = makeRigSpec({ sharedGuidanceFile: "guidance/shared.md", pods: [
+        { id: "build", label: "Build", guidanceFile: "guidance/build.md", edges: [], members: [member, { ...member, id: "solo", guidanceFile: "guidance/own.md", appendSystemPromptFile: "guidance/house.md" }] },
+        { id: "review", label: "Review", guidanceFile: "guidance/review.md", edges: [], members: [member] },
+        { id: "plain", label: "Plain", edges: [], members: [member] },
+      ] } as never);
+      const result = await fixture.inst.instantiate(RigSpecCodec.serialize(rig), installed);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (!result.ok) return;
+      const rigId = result.result.rigId;
+      const prompt = (logicalId: string) => {
+        const additions = seatLaunchAdditions(seatSkillPaths({ rigId, logicalId, runtime: "claude-code" }));
+        return additions?.appendSystemPromptFile ? fs.readFileSync(additions.appendSystemPromptFile, "utf8") : undefined;
+      };
+      expect(prompt("build.impl")).toBe("Shared rules.\n\nBuild pod rules.\n");
+      expect(prompt("review.impl")).toBe("Shared rules.\n\nReview pod rules.\n");
+      expect(prompt("build.solo")).toBe("Shared rules.\n\nOwn rules.\n\nHouse rules.\n");
+      expect(prompt("plain.impl")).toBe("Shared rules.\n");
+      const files = Object.fromEntries(getNodeInventory(db, rigId).map((entry) => [entry.logicalId, entry.guidanceFiles]));
+      expect(files).toEqual({
+        "build.impl": ["guidance/shared.md", "guidance/build.md"],
+        "build.solo": ["guidance/shared.md", "guidance/own.md"],
+        "review.impl": ["guidance/shared.md", "guidance/review.md"],
+        "plain.impl": ["guidance/shared.md"],
+      });
+    } finally {
+      if (savedHome === undefined) delete process.env["OPENRIG_HOME"]; else process.env["OPENRIG_HOME"] = savedHome;
+      db?.close(); fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a missing guidance file fails that seat by name, and a spec with no guidance keys gets no guidance record (#62)", async () => {
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), "instantiator-guidance-missing-"));
+    const savedHome = process.env["OPENRIG_HOME"];
+    let db: ReturnType<typeof createFullTestDb> | undefined;
+    try {
+      process.env["OPENRIG_HOME"] = nodePath.join(root, "home");
+      const installed = nodePath.join(root, "installed");
+      const project = nodePath.join(root, "project");
+      fs.mkdirSync(nodePath.join(installed, "agents/impl"), { recursive: true });
+      fs.mkdirSync(project);
+      fs.writeFileSync(nodePath.join(installed, "agents/impl/agent.yaml"), 'name: impl\nversion: "1.0"\nprofiles:\n  default:\n    uses: {}\n');
+      const fixture = setup(undefined, undefined, undefined, undefined, undefined, {
+        fsOps: { readFile: (p: string) => fs.readFileSync(p, "utf8"), exists: fs.existsSync },
+      });
+      db = fixture.db;
+      const member = { id: "impl", agentRef: "local:agents/impl", profile: "default", runtime: "claude-code", cwd: project };
+      const rig = makeRigSpec({ pods: [
+        { id: "gone", label: "Gone", guidanceFile: "guidance/gone.md", edges: [], members: [member] },
+        { id: "none", label: "None", edges: [], members: [member] },
+      ] } as never);
+      const result = await fixture.inst.instantiate(RigSpecCodec.serialize(rig), installed);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      if (!result.ok) return;
+      expect(result.result.nodes.find((n) => n.logicalId === "gone.impl")).toMatchObject({ status: "failed", error: expect.stringMatching(/addition_missing: .*guidance\/gone\.md/) });
+      expect(seatLaunchAdditions(seatSkillPaths({ rigId: result.result.rigId, logicalId: "none.impl", runtime: "claude-code" }))).toBeUndefined();
+      expect(getNodeInventory(db, result.result.rigId).every((entry) => !("guidanceFiles" in entry))).toBe(true);
     } finally {
       if (savedHome === undefined) delete process.env["OPENRIG_HOME"]; else process.env["OPENRIG_HOME"] = savedHome;
       db?.close(); fs.rmSync(root, { recursive: true, force: true });

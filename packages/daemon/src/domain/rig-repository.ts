@@ -197,6 +197,7 @@ function isStoredRigSpec(value: unknown): value is NodeLaunchRecipe["rigSpec"] {
         && (entry.launchWrapper === undefined || isValidStoredRecipeLaunchWrapper(entry.launchWrapper, entry.runtime))
         && (entry.agentFile === undefined || typeof entry.agentFile === "string")
         && (entry.appendSystemPromptFile === undefined || typeof entry.appendSystemPromptFile === "string")
+        && (entry.guidanceFile === undefined || typeof entry.guidanceFile === "string")
         && (entry.pluginDirs === undefined
           || (Array.isArray(entry.pluginDirs) && entry.pluginDirs.every((dir) => typeof dir === "string")))
         && (entry.pluginChannels === undefined

@@ -133,6 +133,33 @@ describe("bundle-local skills", () => {
     expect(fs.readFileSync(path.join(additions!.pluginDirs[0]!, ".mcp.json"), "utf8")).toBe(mcp);
   });
 
+  it("carries the rig's shared guidance file and the pod's and member's guidance files, and refuses a missing one by name (#62)", async () => {
+    const yaml = rigYaml.replace("name: portable\n", "name: portable\nshared_guidance_file: guidance/shared.md\n")
+      .replace("    label: Dev\n", "    label: Dev\n    guidance_file: guidance/pod.md\n")
+      .replace("runtime: pi", "runtime: claude-code\n        guidance_file: guidance/member.md");
+    write("source/rig.yaml", yaml);
+    write("source/agents/worker/agent.yaml", `name: worker\nversion: "1.0"\nprofiles:\n  default:\n    uses: {}\n`);
+    write("source/guidance/shared.md", "Shared rules.\n");
+    write("source/guidance/pod.md", "Pod rules.\n");
+    const missing = await create();
+    expect(missing.response.status).toBeGreaterThanOrEqual(400);
+    expect(await missing.response.text()).toContain("Declared guidance_file not found for member dev.worker: guidance/member.md");
+    write("source/guidance/member.md", "Member rules.\n");
+    const { response, outputPath } = await create();
+    expect(response.status, await response.text()).toBe(201);
+    const resolver = new PodBundleSourceResolver();
+    const extracted = await resolver.resolve(outputPath);
+    try {
+      for (const [rel, text] of [["shared", "Shared rules.\n"], ["pod", "Pod rules.\n"], ["member", "Member rules.\n"]]) {
+        expect(fs.readFileSync(path.join(extracted.tempDir, `guidance/${rel}.md`), "utf8")).toBe(text);
+      }
+      const spec = RigSpecSchema.normalize(RigSpecCodec.parse(fs.readFileSync(path.join(extracted.tempDir, "rig.yaml"), "utf8")) as Record<string, unknown>);
+      expect(spec.sharedGuidanceFile).toBe("guidance/shared.md");
+      expect(spec.pods[0]!.guidanceFile).toBe("guidance/pod.md");
+      expect(spec.pods[0]!.members[0]!.guidanceFile).toBe("guidance/member.md");
+    } finally { resolver.cleanup(extracted.tempDir); }
+  });
+
   it("carries the full declared skill directory and legacy file, without an undeclared sibling", async () => {
     seed();
     const { response, outputPath } = await create();
