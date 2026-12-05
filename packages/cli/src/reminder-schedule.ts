@@ -1,13 +1,10 @@
-/** Minutes between each step of a reminder schedule such as "1h,3h,8h" (1 to 10 steps of 1m to 9999h), or null when the
- *  text is not one. The daemon reads the same format (human-reminder-schedule.ts). */
-export function parseReminderMinutes(text: string): number[] | null {
-  const parts = text.split(",").map((part) => part.trim());
-  if (parts.length > 10) return null;
-  const minutes: number[] = [];
-  for (const part of parts) {
-    const m = /^([1-9]\d{0,3})([mh])$/.exec(part);
-    if (!m) return null;
-    minutes.push(Number(m[1]) * (m[2] === "h" ? 60 : 1));
+import { InvalidArgumentError } from "commander";
+import { MAX_REMINDERS, parseReminderSchedule } from "@openrig/daemon/human-reminder-schedule";
+
+/** Commander parser for `--remind` and `--human-reminders`: `off`, or a schedule such as 1h,3h,8h. */
+export function reminderScheduleArg(value: string): string {
+  if (value !== "off" && parseReminderSchedule(value) === null) {
+    throw new InvalidArgumentError(`must be off, or up to ${MAX_REMINDERS} waits such as 30m or 2h separated by commas; got '${value}'`);
   }
-  return minutes;
+  return value;
 }

@@ -25,17 +25,29 @@ describe("thread status card", () => {
   let failNext: { status?: number; error: string; retryAfter?: number } | null;
   let rootId: string;
 
+  let threadMessages: Array<{ ts: string; blocks?: unknown }>;
+  let loseNextPost: boolean;
+
   const fetchImpl: FetchImpl = async (url, init) => {
+    const method = String(url).split("?")[0]!.split("/").pop()!;
+    if (method === "conversations.replies") {
+      calls.push({ method, body: {} });
+      return reply({ ok: true, messages: threadMessages });
+    }
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    calls.push({ method: String(url).split("/").pop()!, body });
+    calls.push({ method, body });
+    if (loseNextPost && method === "chat.postMessage") {
+      loseNextPost = false;
+      threadMessages.push({ ts: "50.1", blocks: body.blocks });
+      return new Response("upstream timeout", { status: 504 });
+    }
     if (failNext) {
       const f = failNext; failNext = null;
       return new Response(JSON.stringify({ ok: false, error: f.error }), { status: f.status ?? 200, headers: { "content-type": "application/json", ...(f.retryAfter ? { "retry-after": String(f.retryAfter) } : {}) } });
     }
     return reply({ ok: true, ts: "50.1", channel: body.channel });
   };
-  const flusher = (onPosted?: (card: { conversationId: string }, ts: string) => void) =>
-    new StatusCardFlusher({ db, token, fetchImpl, log: () => {}, now: () => new Date(clock), onPosted });
+  const flusher = () => new StatusCardFlusher({ db, token, fetchImpl, log: () => {}, now: () => new Date(clock) });
   const post = (path: string, session: string, body: unknown) => app.request(path, {
     method: "POST", headers: { "Content-Type": "application/json", "X-OpenRig-Session": session }, body: JSON.stringify(body) });
   const setCard = (qitemId: string, body: string, session = "lead@rig") => post("/api/queue/status-card", session, { qitemId, body });
@@ -50,6 +62,8 @@ describe("thread status card", () => {
     clock = Date.parse("2026-01-01T00:00:00Z");
     calls = [];
     failNext = null;
+    threadMessages = [];
+    loseNextPost = false;
     const root = await repo.create({ sourceSession: "lead@rig", destinationSession: human, summary: "Plan", body: "Plan.", nudge: false, humanAlert: true });
     rootId = root.qitemId;
     new ThreadSeatMap(db).open({ threadTs: "10.1", channel: "C-TEST", human, seat: "lead@rig", conversationId: rootId });
@@ -129,15 +143,55 @@ describe("thread status card", () => {
     expect(new ThreadStatusCards(db).get("C-TEST", "10.1")).toMatchObject({ postedBody: "Step 2", lastError: null });
   });
 
-  it("reports the card's first post to its caller once, never again for an edit", async () => {
+  it("looks for the card before posting again when the first post may have landed, and edits it", async () => {
     await setCard(rootId, "Step 1");
-    const stamped: string[] = [];
-    const f = flusher((card, ts) => stamped.push(`${card.conversationId}:${ts}`));
+    loseNextPost = true;
+    const f = flusher();
+    expect(await f.flush()).toBe(0);
+    clock += 61_000;
+    expect(await f.flush()).toBe(1);
+    expect(calls.map((c) => c.method)).toEqual(["chat.postMessage", "conversations.replies", "chat.update"]);
+    expect(new ThreadStatusCards(db).get("C-TEST", "10.1")).toMatchObject({ cardTs: "50.1", postedBody: "Step 1", lastError: null });
+  });
+
+  it("looks first after a restart that came between the post and recording it", async () => {
+    await setCard(rootId, "Step 1");
+    db.prepare("UPDATE thread_status_cards SET last_error = 'first post not confirmed'").run();
+    threadMessages.push({ ts: "50.1", blocks: [{ type: "section", block_id: "or-status-card" }] });
+    await flusher().flush();
+    expect(calls.map((c) => c.method)).toEqual(["conversations.replies", "chat.update"]);
+  });
+
+  it("posts nothing when the thread can't be read to look for an earlier card", async () => {
+    await setCard(rootId, "Step 1");
+    db.prepare("UPDATE thread_status_cards SET last_error = 'first post not confirmed'").run();
+    const unreadable: FetchImpl = async () => new Response(JSON.stringify({ ok: false, error: "ratelimited" }), { status: 200, headers: { "content-type": "application/json" } });
+    expect(await new StatusCardFlusher({ db, token, fetchImpl: unreadable, log: () => {}, now: () => new Date(clock) }).flush()).toBe(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("stops retrying a card Slack refuses for good, and tries again only for a newer body", async () => {
+    await setCard(rootId, "Step 1");
+    const f = flusher();
     await f.flush();
     clock += 6_000;
     await setCard(rootId, "Step 2");
-    await f.flush();
-    expect(stamped).toEqual([`${rootId}:50.1`]);
+    failNext = { error: "message_not_found" };
+    expect(await f.flush()).toBe(0);
+    expect(new ThreadStatusCards(db).get("C-TEST", "10.1")).toMatchObject({ lastError: "message_not_found", cardTs: null });
+    clock += 600_000;
+    expect(await f.flush()).toBe(0);
+    expect(calls).toHaveLength(2);
+    await setCard(rootId, "Step 3");
+    expect(await f.flush()).toBe(1);
+    expect(calls.map((c) => c.method)).toEqual(["chat.postMessage", "chat.update", "conversations.replies", "chat.postMessage"]);
+  });
+
+  it("does not post or edit the card of a thread that has closed", async () => {
+    await setCard(rootId, "Step 1");
+    new ThreadSeatMap(db).close("10.1");
+    expect(await flusher().flush()).toBe(0);
+    expect(calls).toHaveLength(0);
   });
 
   it("escapes and bounds what the card shows", () => {

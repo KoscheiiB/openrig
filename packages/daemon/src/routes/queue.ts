@@ -298,6 +298,13 @@ export function queueRoutes(): Hono {
   function getRepo(c: { get: (key: string) => unknown }): QueueRepository {
     return c.get("queueRepo" as never) as QueueRepository;
   }
+  /** A row that carries a `remind:` tag needs the reminder job registered; a failure to register it never fails the write. */
+  function armReminderJob(c: Context, tags: readonly string[] | null | undefined): void {
+    const jobsRepo = c.get("watchdogJobsRepo" as never) as WatchdogJobsRepository | undefined;
+    if (!jobsRepo || !tags?.some((tag) => tag.startsWith(REMIND_TAG_PREFIX))) return;
+    try { reconcileHumanReminderJob(jobsRepo, getRepo(c), getOpenRigHome(), (message) => console.warn(message)); }
+    catch (error) { console.warn(`[human-reminder] could not register the reminder job: ${(error as Error).message}`); }
+  }
   /** Optional stream-application fence; ordinary queue calls have no new check. */
   function classificationRefusal(c: Context, actor: string, binding: unknown): Response | null {
     if (binding === undefined) return null;
@@ -1477,13 +1484,7 @@ export function queueRoutes(): Hono {
       }
       // Response metadata only: CLI row JSON and same-id retry behavior stay unchanged.
       if (created !== undefined) c.header("X-OpenRig-Queue-Created", created ? "1" : "0");
-      if (item.tags?.some((tag) => tag.startsWith(REMIND_TAG_PREFIX))) {
-        const jobsRepo = c.get("watchdogJobsRepo" as never) as WatchdogJobsRepository | undefined;
-        if (jobsRepo) {
-          try { reconcileHumanReminderJob(jobsRepo, getRepo(c), getOpenRigHome(), (message) => console.warn(message)); }
-          catch (error) { console.warn(`[human-reminder] could not register the reminder job: ${(error as Error).message}`); }
-        }
-      }
+      armReminderJob(c, item.tags);
       let responseItem = item;
       let parkWarning: Record<string, unknown> | undefined = item.parkWarning;
       let parkConfirmed = false;
@@ -2076,6 +2077,7 @@ export function queueRoutes(): Hono {
     try {
       // A conversation's key, from a caller it isn't kept from, adds nothing (and refuses nothing).
       const { item, added } = getRepo(c).addTags({ qitemId, actorSession, tags: keptConversationKeys(c, add as string[]), ...resolveQueueWriterIdentity(c, identity) });
+      armReminderJob(c, added);
       return c.json({ ...item, added });
     } catch (err) {
       return errorResponse(c, err);

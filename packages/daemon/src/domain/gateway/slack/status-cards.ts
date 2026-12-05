@@ -5,16 +5,21 @@
 //
 // Requests only write the latest body to the table. A flush loop owns Slack: it posts or edits a card when its requested
 // body differs from the posted one, at most once per card per interval, so several requests between edits leave one edit
-// with the last body.
+// with the last body. A card whose first post may have landed (a failure, a crash) is looked for in the thread before another
+// is posted. A card Slack refuses for good, or whose thread has closed, is not retried.
 
 import type Database from "better-sqlite3";
 import { callWebApi, postChatMessage, type FetchImpl } from "./slack-api.js";
 import { SLACK_SECTION_CAP, escapeSlackText, redactSecrets } from "./message.js";
+import { goneErrors, permanentErrors } from "./settled-asks.js";
 import type { ThreadMapping } from "./thread-seat-map.js";
 
-export const STATUS_CARD_MIN_EDIT_INTERVAL_MS = 5_000;
+const MIN_EDIT_INTERVAL_MS = 5_000;
+const TICK_MS = 2_000;
 const RETRY_AFTER_FAILURE_MS = 60_000;
 const BLOCK_ID = "or-status-card";
+const FIRST_POST_UNCONFIRMED = "first post not confirmed";
+const sending = new Set<string>();
 
 export interface StatusCard {
   channel: string;
@@ -25,6 +30,7 @@ export interface StatusCard {
   postedBody: string | null;
   requestedAt: string;
   postedAt: string | null;
+  nextAttemptAt: string | null;
   lastError: string | null;
 }
 
@@ -35,7 +41,7 @@ interface CardRow {
 
 const project = (r: CardRow): StatusCard => ({
   channel: r.channel, threadTs: r.thread_ts, conversationId: r.conversation_id, cardTs: r.card_ts, body: r.body,
-  postedBody: r.posted_body, requestedAt: r.requested_at, postedAt: r.posted_at, lastError: r.last_error,
+  postedBody: r.posted_body, requestedAt: r.requested_at, postedAt: r.posted_at, nextAttemptAt: r.next_attempt_at, lastError: r.last_error,
 });
 
 /** What the card shows: the body, redacted and escaped like the rest of what is posted, within one section's cap. */
@@ -70,10 +76,12 @@ export class ThreadStatusCards {
     return { card: this.get(root.channel, root.threadTs)!, changed: true };
   }
 
-  /** Cards whose requested body is not yet the posted one, oldest request first. */
+  /** Cards whose requested body is not yet the posted one and whose thread is still open, oldest request first. */
   owed(): StatusCard[] {
     const rows = this.db.prepare(
-      "SELECT * FROM thread_status_cards WHERE posted_body IS NULL OR posted_body != body ORDER BY requested_at",
+      `SELECT * FROM thread_status_cards c WHERE (posted_body IS NULL OR posted_body != body)
+         AND NOT EXISTS (SELECT 1 FROM thread_seat_map t WHERE t.channel = c.channel AND t.thread_ts = c.thread_ts AND t.state = 'closed')
+       ORDER BY requested_at`,
     ).all() as CardRow[];
     return rows.map(project);
   }
@@ -84,11 +92,7 @@ export interface StatusCardFlusherOpts {
   token: string;
   fetchImpl?: FetchImpl;
   log: (message: string) => void;
-  /** Called once when a card is first posted, with its message ts. */
-  onPosted?: (card: StatusCard, messageTs: string) => void;
   now?: () => Date;
-  minIntervalMs?: number;
-  tickMs?: number;
 }
 
 export class StatusCardFlusher {
@@ -96,16 +100,14 @@ export class StatusCardFlusher {
   private running = false;
   private readonly cards: ThreadStatusCards;
   private readonly now: () => Date;
-  private readonly minIntervalMs: number;
   constructor(private readonly opts: StatusCardFlusherOpts) {
     this.now = opts.now ?? (() => new Date());
     this.cards = new ThreadStatusCards(opts.db, this.now);
-    this.minIntervalMs = opts.minIntervalMs ?? STATUS_CARD_MIN_EDIT_INTERVAL_MS;
   }
 
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => { void this.flush(); }, this.opts.tickMs ?? 2_000);
+    this.timer = setInterval(() => { void this.flush(); }, TICK_MS);
     this.timer.unref?.();
   }
 
@@ -123,16 +125,31 @@ export class StatusCardFlusher {
     try {
       for (const card of this.cards.owed()) {
         const now = this.now().getTime();
-        const row = this.opts.db.prepare("SELECT next_attempt_at FROM thread_status_cards WHERE channel = ? AND thread_ts = ?")
-          .get(card.channel, card.threadTs) as { next_attempt_at: string | null } | undefined;
-        if (row?.next_attempt_at && Date.parse(row.next_attempt_at) > now) continue;
-        if (card.postedAt && now - Date.parse(card.postedAt) < this.minIntervalMs) continue;
-        if (await this.send(card)) sent++;
+        if (card.nextAttemptAt && Date.parse(card.nextAttemptAt) > now) continue;
+        if (card.postedAt && now - Date.parse(card.postedAt) < MIN_EDIT_INTERVAL_MS) continue;
+        const key = `${card.channel}:${card.threadTs}`;
+        if (sending.has(key)) continue;
+        sending.add(key);
+        try {
+          if (await this.send(card)) sent++;
+        } finally {
+          sending.delete(key);
+        }
       }
     } finally {
       this.running = false;
     }
     return sent;
+  }
+
+  /** The card an earlier first post may have left in the thread: its message ts, null when there is none, undefined when the
+   *  thread can't be read. */
+  private async findPostedCard(card: StatusCard): Promise<string | null | undefined> {
+    const read = await callWebApi("conversations.replies", this.opts.token, { channel: card.channel, ts: card.threadTs, limit: 200 },
+      this.opts.fetchImpl, undefined, "get-query");
+    if (!read.ok) return undefined;
+    const messages = (read.json.messages ?? []) as Array<{ ts?: string; blocks?: Array<{ block_id?: string }> }>;
+    return messages.find((m) => m.blocks?.some((b) => b.block_id === BLOCK_ID))?.ts ?? null;
   }
 
   private async send(card: StatusCard): Promise<boolean> {
@@ -141,11 +158,20 @@ export class StatusCardFlusher {
     let error: string | undefined;
     let retryAfterMs = RETRY_AFTER_FAILURE_MS;
     if (messageTs === null) {
+      if (card.lastError !== null) {
+        const earlier = await this.findPostedCard(card);
+        if (earlier === undefined) error = "could not check the thread for an earlier card";
+        else messageTs = earlier;
+      }
+    }
+    if (error === undefined && messageTs === null) {
+      this.opts.db.prepare("UPDATE thread_status_cards SET last_error = ? WHERE channel = ? AND thread_ts = ?")
+        .run(FIRST_POST_UNCONFIRMED, card.channel, card.threadTs);
       const posted = await postChatMessage(this.opts.token, { channel: card.channel, thread_ts: card.threadTs, text, blocks }, this.opts.fetchImpl);
       if (posted.ok) messageTs = posted.ts;
       else error = posted.error;
-    } else {
-      const edited = await callWebApi("chat.update", this.opts.token, { channel: card.channel, ts: messageTs, text, blocks }, this.opts.fetchImpl);
+    } else if (error === undefined) {
+      const edited = await callWebApi("chat.update", this.opts.token, { channel: card.channel, ts: messageTs!, text, blocks }, this.opts.fetchImpl);
       if (!edited.ok) {
         error = edited.error;
         if (edited.status === 429 && edited.retryAfterSeconds) retryAfterMs = Math.max(retryAfterMs, edited.retryAfterSeconds * 1000);
@@ -153,15 +179,22 @@ export class StatusCardFlusher {
     }
     const at = this.now();
     if (error !== undefined || messageTs === null) {
+      const reason = error ?? "no message ts";
+      if (permanentErrors.has(reason)) {
+        this.opts.db.prepare(
+          "UPDATE thread_status_cards SET card_ts = ?, posted_body = body, next_attempt_at = NULL, last_error = ? WHERE channel = ? AND thread_ts = ?",
+        ).run(goneErrors.has(reason) ? null : card.cardTs, reason, card.channel, card.threadTs);
+        this.opts.log(`status card for ${card.conversationId} given up on: ${reason}`);
+        return false;
+      }
       this.opts.db.prepare("UPDATE thread_status_cards SET last_error = ?, next_attempt_at = ? WHERE channel = ? AND thread_ts = ?")
-        .run(error ?? "no message ts", new Date(at.getTime() + retryAfterMs).toISOString(), card.channel, card.threadTs);
-      this.opts.log(`status card for ${card.conversationId} not sent: ${error ?? "no message ts"}`);
+        .run(reason, new Date(at.getTime() + retryAfterMs).toISOString(), card.channel, card.threadTs);
+      this.opts.log(`status card for ${card.conversationId} not sent: ${reason}`);
       return false;
     }
     this.opts.db.prepare(
       "UPDATE thread_status_cards SET card_ts = ?, posted_body = ?, posted_at = ?, next_attempt_at = NULL, last_error = NULL WHERE channel = ? AND thread_ts = ?",
     ).run(messageTs, card.body, at.toISOString(), card.channel, card.threadTs);
-    if (card.cardTs === null) this.opts.onPosted?.({ ...card, cardTs: messageTs }, messageTs);
     return true;
   }
 }

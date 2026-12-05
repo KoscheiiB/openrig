@@ -1820,8 +1820,6 @@ describe("rig queue CLI", () => {
     });
   });
 
-  // OPR.0.4.3.16 — --gate <role> first-class flag stamps a gate:<role> tag,
-  // the producer the idle-gate watchdog's centralized predicate reads.
   describe("--remind: a row's own reminder schedule", () => {
     const create = async (...extra: string[]) => {
       const { deps, calls } = makeDeps({ routes: { "POST /api/queue/create": { status: 201, data: { qitemId: "q-remind-1" } } } });
@@ -1842,14 +1840,15 @@ describe("rig queue CLI", () => {
     });
 
     it("refuses a schedule it can't read, before anything is sent", async () => {
-      const prevExit = process.exitCode;
-      process.exitCode = undefined;
-      try {
-        expect(await create("--remind", "soon")).toBeUndefined();
-        expect(process.exitCode).toBe(1);
-      } finally {
-        process.exitCode = prevExit;
-      }
+      const { deps, calls } = makeDeps();
+      const program = createProgram({ queueDeps: deps });
+      program.exitOverride();
+      const createCommand = program.commands.find((command) => command.name() === "queue")!.commands.find((command) => command.name() === "create")!;
+      createCommand.exitOverride();
+      createCommand.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+      await expect(program.parseAsync(["node", "rig", "queue", "create", "--source", "dev@rig", "--destination", "person@external",
+        "--body", "choose", "--json", "--remind", "soon"])).rejects.toMatchObject({ code: "commander.invalidArgument" });
+      expect(calls).toHaveLength(0);
     });
   });
 
@@ -1864,6 +1863,8 @@ describe("rig queue CLI", () => {
     });
   });
 
+  // OPR.0.4.3.16 — --gate <role> first-class flag stamps a gate:<role> tag,
+  // the producer the idle-gate watchdog's centralized predicate reads.
   describe("OPR.0.4.3.16 — --gate <role> gate-predicate producer", () => {
     it("create --gate guard translates to a gate:guard tag", async () => {
       const { deps, calls } = makeDeps({

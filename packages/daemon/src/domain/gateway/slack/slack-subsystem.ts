@@ -34,7 +34,7 @@ import { InboundRouter, SLACK_THREAD_ROOT_TAG, handleEnvelope, type SocketEnvelo
 import { makeInboundSenderResolver, type RegistrySurface } from "./inbound-admission.js";
 import { ThreadSeatMap, formatPostedStamp, type ThreadMapping } from "./thread-seat-map.js";
 import { isThreadDelegate } from "./thread-delegation.js";
-import { formatReminderPosted, reminderMayPost } from "../../policies/human-reminder.js";
+import { formatReminderPosted, noteReminderSkipped, reminderMayPost } from "../../policies/human-reminder.js";
 import { StatusCardFlusher } from "./status-cards.js";
 import { makeThreadReader, makeThreadRouteResolver } from "./thread-routing.js";
 import { resolveInboundChannelDestination, resolveOutboundChannel, unsupportedChannelMapFields } from "./channel-map.js";
@@ -49,7 +49,7 @@ import { HUMAN_ALERT_TAG, loadHumanRegistry, resolveSlackHandle } from "../human
 import { sharedChannelAddresses, sharedChannelFor } from "../participants.js";
 import { hasLiveHumanGate, isBlockerLive, type QueueRepository } from "../../queue-repository.js";
 import { humanAnswerText } from "../../human-questions.js";
-import { formatReplyToChoice, formatArrivalThread, formatReplyToThreadMissing, REPLY_TO_CHOICE_ACTOR, REPLY_TO_CHAIN_LIMIT, type ReplyToChoice } from "../../reply-to-choice.js";
+import { formatReplyToChoice, formatArrivalThread, formatReplyToThreadMissing, REPLY_TO_CHOICE_ACTOR, DAEMON_NOTE_ACTOR, REPLY_TO_CHAIN_LIMIT, type ReplyToChoice } from "../../reply-to-choice.js";
 import { parseSessionName } from "../../session-name.js";
 import type { FetchImpl } from "./slack-api.js";
 import {
@@ -503,6 +503,9 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   // A post to a registered shared channel goes to that channel (0.7.3); a reply there already follows its root's channel.
   const channelFor = (p: OutboundPostPayload): string =>
     sharedChannelFor(p.destinationSession, opts.home)?.channelId ?? resolveOutboundChannel(cfg, p.sourceSession) ?? cfg.channel!;
+  // With a channel map, a root in another channel than this attempt's can't carry the post. Without one it is used as it is.
+  const rootInChannel = (root: ThreadMapping | null, channel: string): ThreadMapping | null =>
+    root && !(cfg.channelMap?.length && root.channel !== channel) ? root : null;
 
   // OPR.0.5.6.14 — a failed post writes the transport-failed ledger transition so the
   // undelivered surface (and --verify) can name the gateway's error instead of guessing
@@ -754,7 +757,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
             p.qitemId,
           );
           // A timed reminder belongs to its ask's own root, shared with an update or not; the engine refuses one with no usable root before it gets here.
-          if (p.humanReminder) return own && !(cfg.channelMap?.length && own.channel !== channel) ? own.threadTs : undefined;
+          if (p.humanReminder) return rootInChannel(own, channel)?.threadTs;
           // #96: once an update shares this root, a new decision from its owner starts a fresh
           // root instead, so the decision never lands in a thread a reader took as FYI-only.
           // A choice naming this root's channel shares it. One naming no channel shares it when its update
@@ -772,8 +775,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
           // remapped since this item's root was posted) cannot carry this post, so a fresh root
           // opens in this attempt's channel. Without a map the root is reused as it always was,
           // whatever channel it was posted in.
-          if (own && cfg.channelMap?.length && own.channel !== channel) return undefined;
-          return own?.threadTs;
+          return rootInChannel(own, channel)?.threadTs;
         },
         // S14: posting and interruption are separate threshold dials over one vocabulary.
         resolveMentionUserId: (p) => {
@@ -863,7 +865,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
         onTransportFailed: recordTransportFailed,
         onPosted: (p, messageTs, threadTs) => {
           if (p.humanReminder) {
-            opts.queueRepo.update({ qitemId: p.qitemId, actorSession: "daemon@kernel",
+            opts.queueRepo.update({ qitemId: p.qitemId, actorSession: DAEMON_NOTE_ACTOR,
               transitionNote: formatReminderPosted({ notificationKey: p.notificationKey ?? p.qitemId, ordinal: p.humanReminder.ordinal, messageTs, threadTs: threadTs ?? messageTs }) });
             return;
           }
@@ -1182,10 +1184,15 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     // acked; the reminder job dispatches the next one when it is due.
     if (p.humanReminder) {
       const own = threadMap.resolveOpenForConversation(p.destinationSession ?? "", p.sourceSession ?? "", p.qitemId);
-      if (relay || !own || (cfg.channelMap?.length && own.channel !== channelFor(p)) || !reminderMayPost(opts.queueRepo, p, now())) {
+      const key = p.notificationKey ?? p.qitemId;
+      const unsupported = relay ? "relay-connector" : own && !rootInChannel(own, channelFor(p)) ? "thread-in-another-channel" : null;
+      if (unsupported) noteReminderSkipped(opts.queueRepo, { qitemId: p.qitemId, notificationKey: key, ordinal: p.humanReminder.ordinal, reason: unsupported });
+      if (unsupported || !own || !reminderMayPost(opts.queueRepo, p, now())) {
         releaseRef(p.qitemId);
         return { ok: true as const };
       }
+      const settled = await resolveEarlierAttempt(decision);
+      if (settled) return settled;
       return targetDeliver(decision);
     }
     // Releasing an ask held for quiet hours: it posts as itself, never re-consulted (that would digest C and D again). A
@@ -1446,13 +1453,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     starts.push(() => settlement.start());
     stops.push(() => settlement.stop());
   }
-  const statusCards = outboundReady ? new StatusCardFlusher({ db: opts.queueRepo.db, token: bot!, fetchImpl: opts.fetchImpl, log,
-    onPosted: (card, messageTs) => {
-      try {
-        opts.queueRepo.update({ qitemId: card.conversationId, actorSession: "daemon@kernel",
-          transitionNote: `slack-status-card thread_ts=${card.threadTs} channel=${card.channel} message_ts=${messageTs}` });
-      } catch (e) { log(`status card stamp failed for ${card.conversationId}: ${(e as Error).message}`); }
-    } }) : null;
+  const statusCards = outboundReady ? new StatusCardFlusher({ db: opts.queueRepo.db, token: bot!, fetchImpl: opts.fetchImpl, log }) : null;
   if (statusCards) {
     starts.push(() => statusCards.start());
     stops.push(() => statusCards.stop());

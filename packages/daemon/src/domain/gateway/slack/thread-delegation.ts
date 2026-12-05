@@ -4,7 +4,7 @@
 // the root instead of posting as a new top-level message. Replies the human types in the thread still reach the
 // root's own seat; delegation only widens who may post.
 
-import { REPLY_TO_CHAIN_LIMIT, REPLY_TO_CHOICE_ACTOR } from "../../reply-to-choice.js";
+import { REPLY_TO_CHAIN_LIMIT, DAEMON_NOTE_ACTOR } from "../../reply-to-choice.js";
 import type { QueueRepository } from "../../queue-repository.js";
 import { isHumanSeatSessionRef } from "../../session-name.js";
 import type { ThreadMapping, ThreadSeatMap } from "./thread-seat-map.js";
@@ -41,7 +41,7 @@ export function parseThreadDelegation(note: string): ThreadDelegation | null {
 export function threadDelegationsFor(queueRepo: QueueRepository, root: ThreadMapping): ThreadDelegation[] {
   const out: ThreadDelegation[] = [];
   for (const t of queueRepo.transitionLog.listForQitem(root.conversationId)) {
-    if (t.actorSession !== REPLY_TO_CHOICE_ACTOR || t.identityProvenance !== null) continue;
+    if (t.actorSession !== DAEMON_NOTE_ACTOR || t.identityProvenance !== null) continue;
     const d = parseThreadDelegation(t.transitionNote ?? "");
     if (d && d.threadTs === root.threadTs && d.channel === root.channel) out.push(d);
   }
@@ -81,6 +81,6 @@ export function delegateThread(input: { queueRepo: QueueRepository; threadMap: T
   }
   const delegation: ThreadDelegation = { threadTs: root.threadTs, channel: root.channel, seat: to, by: actor };
   if (to === root.seat || isThreadDelegate(queueRepo, root, to)) return { ok: true, alreadyDelegated: true, root, delegation };
-  queueRepo.update({ qitemId: root.conversationId, actorSession: REPLY_TO_CHOICE_ACTOR, transitionNote: formatThreadDelegation(delegation) });
+  queueRepo.update({ qitemId: root.conversationId, actorSession: DAEMON_NOTE_ACTOR, transitionNote: formatThreadDelegation(delegation) });
   return { ok: true, alreadyDelegated: false, root, delegation };
 }

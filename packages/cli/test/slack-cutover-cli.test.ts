@@ -151,10 +151,11 @@ describe("S10 CLI cutover — config surfaces survive on the daemon-homed module
     logs.length = 0;
     await run(slackCommand(deps), ["status"]);
     expect(logs.join("\n")).toContain("1h,3h,8h");
-    process.exitCode = 0;
-    await run(slackCommand(deps), ["setup", "--human-reminders", "soon"]);
-    expect(process.exitCode).toBe(1);
-    process.exitCode = 0;
+    const strict = slackCommand(deps);
+    const setup = strict.commands.find((command) => command.name() === "setup")!;
+    setup.exitOverride();
+    setup.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+    await expect(run(strict, ["setup", "--human-reminders", "soon"])).rejects.toMatchObject({ code: "commander.invalidArgument" });
     expect(saved().humanReminders).toEqual({ backoffMinutes: [60, 180, 480] });
     await run(slackCommand(deps), ["setup", "--human-reminders", "off"]);
     expect(saved().humanReminders).toBeUndefined();

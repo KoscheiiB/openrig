@@ -348,6 +348,7 @@ function deleteRows(st: Statements, ids: string[], nowIso: string, reason: strin
   if (st.hasTable("queue_park_wake_retirements")) st.get(`DELETE FROM queue_park_wake_retirements WHERE qitem_id IN ${IDS}`).run(params);
   st.get(`DELETE FROM queue_transitions WHERE qitem_id IN ${IDS}`).run(params);
   st.get(`DELETE FROM queue_transitions_archive WHERE qitem_id IN ${IDS}`).run(params);
+  if (st.hasTable("thread_status_cards")) st.get(`DELETE FROM thread_status_cards WHERE conversation_id IN ${IDS}`).run(params);
   st.get(`DELETE FROM queue_items WHERE qitem_id IN ${IDS}`).run(params);
   // The daemon recorded as a deleted row's sender (#3269) goes with the row; only the id is kept.
   if (st.hasTable("queue_item_origins")) st.get(`DELETE FROM queue_item_origins WHERE qitem_id IN ${IDS}`).run(params);

@@ -4,7 +4,6 @@
 
 export const REMIND_TAG_PREFIX = "remind:";
 export const MAX_REMINDERS = 10;
-const UNIT_MINUTES = { m: 1, h: 60 } as const;
 
 /** Minutes between each step, or null when the text is not a schedule ("1h,3h,8h", "30m,2h"; 1 to 10 steps of at least a minute). */
 export function parseReminderSchedule(text: string): number[] | null {
@@ -14,7 +13,7 @@ export function parseReminderSchedule(text: string): number[] | null {
   for (const part of parts) {
     const m = /^([1-9]\d{0,3})([mh])$/.exec(part);
     if (!m) return null;
-    minutes.push(Number(m[1]) * UNIT_MINUTES[m[2] as "m" | "h"]);
+    minutes.push(Number(m[1]) * (m[2] === "h" ? 60 : 1));
   }
   return minutes;
 }
