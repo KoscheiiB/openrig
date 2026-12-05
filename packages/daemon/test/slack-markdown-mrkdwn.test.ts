@@ -31,7 +31,7 @@ describe("Markdown in a row body renders as Slack mrkdwn", () => {
 
   it("leaves a non-https or unsafe link as escaped text", () => {
     expect(md("[x](http://example.com)")).toBe("[x](http://example.com)");
-    expect(md("[x](https://user:pw@example.com)")).toBe("[x](https://user:pw@example.com)");
+    expect(md("[x](https://user@example.com)")).toBe("[x](https://user@example.com)");
     expect(md("[a|b](https://example.com)")).toBe("[a|b](https://example.com)");
   });
 
@@ -136,8 +136,8 @@ describe("Markdown in a row body renders as Slack mrkdwn", () => {
     expect(md("- <https://github.com/o/r/pull/1|PR #1> and <https://example.com/a?b=1&c=2>")).toBe(
       "- <https://github.com/o/r/pull/1|PR #1> and <https://example.com/a?b=1&amp;c=2>",
     );
-    expect(md("<http://example.com|x> <https://user:pw@example.com|x> <!channel> <@U1> <https://e.com|a|b>")).toBe(
-      "&lt;http://example.com|x&gt; &lt;https://user:pw@example.com|x&gt; &lt;!channel&gt; &lt;@U1&gt; &lt;https://e.com|a|b&gt;",
+    expect(md("<http://example.com|x> <https://user@example.com|x> <!channel> <@U1> <https://e.com|a|b>")).toBe(
+      "&lt;http://example.com|x&gt; &lt;https://user@example.com|x&gt; &lt;!channel&gt; &lt;@U1&gt; &lt;https://e.com|a|b&gt;",
     );
     expect(md("`<https://example.com|x>`")).toBe("`&lt;https://example.com|x&gt;`");
   });
@@ -158,11 +158,11 @@ describe("list items in a row body render as native Slack lists", () => {
   });
 
   it("styles bold and code, and links only safe https URLs", () => {
-    const [block] = buildBodyBlocks("- **a** __b__ *c* `**d**` [e](https://e.com) <https://f.com|f> <https://g.com> [h](http://h.com) <https://u:p@i.com|i>") as Array<{ elements: Array<{ elements: Array<{ elements: unknown[] }> }> }>;
+    const [block] = buildBodyBlocks("- **a** __b__ *c* `**d**` [e](https://e.com) <https://f.com|f> <https://g.com> [h](http://h.com) <https://u@i.com|i>") as Array<{ elements: Array<{ elements: Array<{ elements: unknown[] }> }> }>;
     expect(block!.elements[0]!.elements[0]!.elements).toEqual([
       t("a", { bold: true }), t(" "), t("b", { bold: true }), t(" "), t("c", { bold: true }), t(" "), t("**d**", { code: true }), t(" "),
       { type: "link", url: "https://e.com", text: "e" }, t(" "), { type: "link", url: "https://f.com", text: "f" }, t(" "),
-      { type: "link", url: "https://g.com" }, t(" [h](http://h.com) <https://u:p@i.com|i>"),
+      { type: "link", url: "https://g.com" }, t(" [h](http://h.com) <https://u@i.com|i>"),
     ]);
   });
 
@@ -215,10 +215,10 @@ describe("list items in a row body render as native Slack lists", () => {
 
   it("links a bare https URL in a list item, and keeps it byte for byte", () => {
     const url = "https://docs.python.org/3/reference/datamodel.html#object.__init__";
-    expect(buildBodyBlocks(`- PR: https://github.com/o/r/pull/1\n- see ${url}.\n- https://u:p@example.com`)).toEqual([list([{ style: "bullet", indent: 0, items: [
+    expect(buildBodyBlocks(`- PR: https://github.com/o/r/pull/1\n- see ${url}.\n- https://u@example.com`)).toEqual([list([{ style: "bullet", indent: 0, items: [
       [t("PR: "), { type: "link", url: "https://github.com/o/r/pull/1" }],
       [t("see "), { type: "link", url }, t(".")],
-      [t("https://u:p@example.com")],
+      [t("https://u@example.com")],
     ] }])]);
   });
 
