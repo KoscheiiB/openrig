@@ -22,6 +22,7 @@ import { resolveSenderSession } from "../sender-identity.js";
 import { queueExportCommand } from "./queue-export.js";
 import { queueImportCommand, queueStagingCommand } from "./queue-import.js";
 import { queueTransferCommand } from "./queue-transfer.js";
+import { parseReminderMinutes } from "../reminder-schedule.js";
 
 /**
  * `rig queue` — coordination primitive L3/inbox/outbox commands (PL-004 Phase A).
@@ -1796,6 +1797,7 @@ export function queueCommand(depsOverride?: QueueDeps): Command {
     .option("--priority <priority>", "Priority: routine | urgent | critical", queuePriorityArg, "routine")
     .option("--tier <tier>", "Tier (e.g. fast, routine, deep, critical) — drives SLA")
     .option("--tags <tags>", "Comma-separated tags (composes with --mission and --slice)")
+    .option("--remind <schedule>", "For a row waiting on a person: remind them at these waits after the post, such as 1h,3h,8h (steps of 1m to 9999h, at most 10; then no more), or off. Overrides the rig's setting for this row; translated to a remind:<schedule> tag. Reminders thread under the original post and never post in quiet hours.")
     .option("--expires-at <iso>", "Informational ISO timestamp with no effect on queue state")
     .option("--blocked-on <blocker>", "Create in state=blocked on a live qitem, a human seat, or a typed gate; uses the same blocker rules as queue update")
     .option("--wake-after <duration>", "For a blocked create: atomically arm a timer (for example 90s, 15m, 2h)", wakeDurationSeconds)
@@ -1824,6 +1826,7 @@ export function queueCommand(depsOverride?: QueueDeps): Command {
       mission?: string;
       slice?: string;
       gate?: string;
+      remind?: string;
       priority: string;
       tier?: string;
       tags?: string;
@@ -1932,6 +1935,14 @@ export function queueCommand(depsOverride?: QueueDeps): Command {
       // (the queue-gate-predicate the idle-gate watchdog reads). Same
       // formalization + de-dup as --mission/--slice.
       if (opts.gate) fromFlags.push(`gate:${opts.gate}`);
+      if (opts.remind !== undefined) {
+        if (opts.remind !== "off" && parseReminderMinutes(opts.remind) === null) {
+          console.error(`--remind takes off, or up to 10 waits such as 30m or 2h separated by commas (got ${opts.remind})`);
+          process.exitCode = 1;
+          return;
+        }
+        fromFlags.push(`remind:${opts.remind}`);
+      }
       // Atom 6b snapshot provenance: record WHERE the body came from so the
       // handoff stays auditable even if the pack is edited later.
       if (opts.bodyContext) fromFlags.push(`body-context:${opts.bodyContext}`);

@@ -154,6 +154,14 @@ Human-row posts suppress link and media previews by default. Run `rig slack setu
 allow Slack previews, or `rig slack setup --unfurl off` to suppress them again. The selection reaches
 the running connector on its next rewire or daemon restart; it does not remove already posted previews.
 
+A question that has gone unanswered can be reminded about. Run `rig slack setup --human-reminders 1h,3h,8h`
+and each posted ask still waiting on a person gets a short reminder in its own thread after 1 hour, then 3 hours
+after that, then 8 hours after that, and then no more; `--human-reminders off` turns it off. A row can set its own
+schedule with `rig queue create --remind 30m,2h` (or `--remind off`), which overrides the rig's. A reminder never
+starts a new top-level message, never posts while the person's quiet hours are on (it goes out when they end, if it
+is still due), and stops when the row is answered or closed. `rig queue show` reports how many were sent. With no
+setting and no `--remind`, nothing is reminded.
+
 A local image, video or PDF named as an item's evidence is uploaded into the post's thread. When a connected
 assistant whose grant may read only some shared roots names the file (a non-owner `rig mcp token` or grant-service
 grant), it's uploaded only from inside those roots, checked when the file is read, including where a link in a root

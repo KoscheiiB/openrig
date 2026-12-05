@@ -14,6 +14,7 @@
 import { Command } from "commander";
 import { DaemonClient } from "../client.js";
 import { resolveSenderSession, SENDER_FALLBACK } from "../sender-identity.js";
+import { parseReminderMinutes } from "../reminder-schedule.js";
 import type {
   loadConfig as LoadConfigFn,
   saveConfig as SaveConfigFn,
@@ -205,6 +206,7 @@ export function slackCommand(deps: SlackDeps = {}): Command {
     .option("--required-scopes <csv>", "comma-separated bot scopes to require at verify time")
     .option("--reactions <mode>", "what a person's emoji reaction on an OpenRig post does: route (default) makes a row for the seat that asked; off ignores reactions, so an acknowledging emoji costs no agent turn")
     .option("--unfurl <mode>", "link and media previews on human-row posts: off (default) or on; takes effect when the connector rewires")
+    .option("--human-reminders <schedule>", "remind a person of an ask still waiting at these waits after the post, such as 1h,3h,8h (then no more), or off; threaded under the original post, never in quiet hours; a row's --remind overrides it")
     .option("--reason <reason>", "Reason recorded with the configuration change", "configure human delivery")
     .option("--actor <actor>", "Named operator when outside a managed seat")
     .action(async (opts) => {
@@ -222,6 +224,16 @@ export function slackCommand(deps: SlackDeps = {}): Command {
         ...(opts.reactions !== undefined ? { reactions: opts.reactions } : {}),
         ...(opts.unfurl !== undefined ? { unfurl: opts.unfurl } : {}),
       };
+      if (opts.humanReminders !== undefined) {
+        const steps = opts.humanReminders === "off" ? null : parseReminderMinutes(opts.humanReminders);
+        if (steps === null && opts.humanReminders !== "off") {
+          log(`--human-reminders takes off, or up to 10 waits such as 30m or 2h separated by commas (got ${opts.humanReminders})`);
+          process.exitCode = 1;
+          return;
+        }
+        if (steps) next.humanReminders = { backoffMinutes: steps };
+        else delete next.humanReminders;
+      }
       const { runChannelOperation, channelStateDigest } = await import("@openrig/daemon/gateway-slack");
       const result = await runChannelOperation({
         actor: resolveSenderSession() ?? opts.actor ?? SENDER_FALLBACK, provenance: "claimed:v1",

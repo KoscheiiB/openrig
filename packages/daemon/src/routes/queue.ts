@@ -63,6 +63,8 @@ import { sharedChannelFor } from "../domain/gateway/participants.js";
 import { queryLimit, SQL_LIMIT_BOUND } from "./query-limit.js";
 import { delegateThread, isThreadDelegate, rootForRow, threadDelegationsFor } from "../domain/gateway/slack/thread-delegation.js";
 import { ThreadSeatMap } from "../domain/gateway/slack/thread-seat-map.js";
+import { getOpenRigHome } from "../openrig-compat.js";
+import { reminderSummary } from "../domain/policies/human-reminder.js";
 import { ThreadStatusCards } from "../domain/gateway/slack/status-cards.js";
 import { feedPerspective } from "../domain/feed-perspective.js";
 import { waitForQueueItem } from "../domain/queue-read-wait.js";
@@ -2976,11 +2978,14 @@ export function queueRoutes(): Hono {
     const notes = repo.notesSinceClaim(item);
     const transfer = repo.transferFence(qitemId);
     const threadRoot = new ThreadSeatMap(repo.db).resolveByConversation(qitemId);
+    const humanReminders = isHumanSeatSessionRef(item.destinationSession) || (item.blockedOn !== null && isHumanSeatSessionRef(item.blockedOn))
+      ? reminderSummary(repo, getOpenRigHome(), item) : null;
     const statusCard = threadRoot ? new ThreadStatusCards(repo.db).get(threadRoot.channel, threadRoot.threadTs) : null;
     const threadDelegates = threadRoot ? threadDelegationsFor(repo, threadRoot).map((d) => ({ seat: d.seat, by: d.by })) : [];
     return c.json({
       ...item,
       ...(threadDelegates.length > 0 ? { threadDelegates } : {}),
+      ...(humanReminders ? { humanReminders } : {}),
       ...(statusCard ? { statusCard: { cardTs: statusCard.cardTs, requestedAt: statusCard.requestedAt, postedAt: statusCard.postedAt,
         pending: statusCard.postedBody !== statusCard.body, lastError: statusCard.lastError } } : {}),
       ...(elsewhere ? { advisories: [{ code: "qitem_id_reassigned", message: `This row is other work here. ${sender}'s item ${qitemId} ${where}.` }], senderLocalQitemId: elsewhere } : {}),

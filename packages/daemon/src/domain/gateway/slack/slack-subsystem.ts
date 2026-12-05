@@ -34,6 +34,7 @@ import { InboundRouter, SLACK_THREAD_ROOT_TAG, handleEnvelope, type SocketEnvelo
 import { makeInboundSenderResolver, type RegistrySurface } from "./inbound-admission.js";
 import { ThreadSeatMap, formatPostedStamp, type ThreadMapping } from "./thread-seat-map.js";
 import { isThreadDelegate } from "./thread-delegation.js";
+import { formatReminderPosted, reminderMayPost } from "../../policies/human-reminder.js";
 import { StatusCardFlusher } from "./status-cards.js";
 import { makeThreadReader, makeThreadRouteResolver } from "./thread-routing.js";
 import { resolveInboundChannelDestination, resolveOutboundChannel, unsupportedChannelMapFields } from "./channel-map.js";
@@ -743,6 +744,8 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
             p.sourceSession ?? "",
             p.qitemId,
           );
+          // A timed reminder belongs to its ask's own root, shared with an update or not; the engine refuses one with no usable root before it gets here.
+          if (p.humanReminder) return own && !(cfg.channelMap?.length && own.channel !== channel) ? own.threadTs : undefined;
           // #96: once an update shares this root, a new decision from its owner starts a fresh
           // root instead, so the decision never lands in a thread a reader took as FYI-only.
           // A choice naming this root's channel shares it. One naming no channel shares it when its update
@@ -770,6 +773,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
           // registered humans; the dial pair remains only for the null degrade.
           if ((p as { deliveryDigestPost?: boolean }).deliveryDigestPost) return undefined; // notify-class aggregate, never a mention
           if ((p as { quietRelease?: boolean }).quietRelease) return undefined; // releasing a quiet hold: posted, never a mention
+          if (p.humanReminder) return undefined; // a timed reminder never mentions
           const fire = (p as { deliveryDeferralFire?: boolean }).deliveryDeferralFire === true;
           // At post time the decision was just made; if it can't be re-read now, no mention. Quiet hours that can't be read
           // never mention a routine ask (the decision says so).
@@ -849,6 +853,11 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
         },
         onTransportFailed: recordTransportFailed,
         onPosted: (p, messageTs, threadTs) => {
+          if (p.humanReminder) {
+            opts.queueRepo.update({ qitemId: p.qitemId, actorSession: "daemon@kernel",
+              transitionNote: formatReminderPosted({ notificationKey: p.notificationKey ?? p.qitemId, ordinal: p.humanReminder.ordinal, messageTs, threadTs: threadTs ?? messageTs }) });
+            return;
+          }
           const root = threadMap.resolveByConversation(p.qitemId);
           if (root) noticeDedup.posted(p, messageTs, root.channel, threadTs);
           // v3 digest branch: transport truth first — every member receipt is
@@ -1159,6 +1168,17 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     // A digest post is an already-decided aggregate — never re-consulted
     // (member decisions were recorded at containment; receipts land in onPosted).
     if ((p as { deliveryDigestPost?: boolean }).deliveryDigestPost) return deliverDigestPost(decision, p);
+    // A timed reminder posts only as the short reminder in its ask's own thread, and only while the row is still waiting
+    // on the person and quiet hours are off: checked here, at post time, since it can wait in the buffer. Not posted, it is
+    // acked; the reminder job dispatches the next one when it is due.
+    if (p.humanReminder) {
+      const own = threadMap.resolveOpenForConversation(p.destinationSession ?? "", p.sourceSession ?? "", p.qitemId);
+      if (relay || !own || (cfg.channelMap?.length && own.channel !== channelFor(p)) || !reminderMayPost(opts.queueRepo, p)) {
+        releaseRef(p.qitemId);
+        return { ok: true as const };
+      }
+      return targetDeliver(decision);
+    }
     // Releasing an ask held for quiet hours: it posts as itself, never re-consulted (that would digest C and D again). A
     // receipt means it already did. A release can wait in the buffer (and be replayed after a restart), so it is
     // re-checked here, at post time, against the recipient's quiet, the row and the posting threshold as they are now.

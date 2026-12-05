@@ -1,0 +1,248 @@
+// Timed reminders for a pending human ask: opt-in by a rig setting or a row tag, at the schedule's waits from the post, in
+// the ask's own thread, capped, never inside quiet hours, and cancelled when the row is answered or closed. Real SQLite,
+// the real queue, the real gateway wire over a recording fetch. No Slack.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Hono } from "hono";
+import type Database from "better-sqlite3";
+import { createDb } from "../src/db/connection.js";
+import { migrate } from "../src/db/migrate.js";
+import { ALL_MIGRATIONS } from "../src/db/all-migrations.js";
+import { EventBus } from "../src/domain/event-bus.js";
+import { QueueRepository, type QueueItem } from "../src/domain/queue-repository.js";
+import { makeQueuePorts } from "../src/domain/gateway/slack/queue-access.js";
+import { DEFAULT_CONFIG, loadConfig, saveConfig } from "../src/domain/gateway/slack/config.js";
+import { buildSlackGatewayWire } from "../src/domain/gateway/slack/slack-subsystem.js";
+import { OUTBOUND_OP, toPayload } from "../src/domain/gateway/slack/outbound-driver.js";
+import { resolveSlackHandle } from "../src/domain/gateway/human-registry.js";
+import { HumanQuietStore } from "../src/domain/gateway/human-quiet-windows.js";
+import { ThreadSeatMap } from "../src/domain/gateway/slack/thread-seat-map.js";
+import { effectiveReminderSchedule, parseReminderSchedule, rowReminderSchedule } from "../src/domain/gateway/slack/human-reminder-schedule.js";
+import { REMINDER_POSTED_PREFIX, reminderMayPost, reminderState, runHumanReminders } from "../src/domain/policies/human-reminder.js";
+import { queueRoutes } from "../src/routes/queue.js";
+
+const HUMAN = "person";
+const MIN = 60_000;
+const registry = {
+  ok: true as const,
+  entities: [{
+    entityId: HUMAN, class: "human" as const, displayName: "Person", address: `${HUMAN}@external`,
+    prefs: { deliveryClass: "A", availability: "available" },
+    connectorBindings: [{ kind: "slack" as const, connectorRef: "primary", secretsRef: "env:SLACK_BOT_TOKEN", role: "primary" as const, handle: "UPERSON" }],
+  }],
+};
+
+describe("reminder schedules", () => {
+  it("parses minutes and hours, and refuses anything else", () => {
+    expect(parseReminderSchedule("1h,3h,8h")).toEqual([60, 180, 480]);
+    expect(parseReminderSchedule("30m, 2h")).toEqual([30, 120]);
+    for (const bad of ["", "0h", "1d", "1h,,2h", "abc", "1.5h", "-1h", "1h,1h,1h,1h,1h,1h,1h,1h,1h,1h,1h"]) expect(parseReminderSchedule(bad), bad).toBeNull();
+  });
+
+  it("a row's tag overrides the rig's: its own schedule, off, or (unreadable) the rig's", () => {
+    expect(rowReminderSchedule(["remind:30m,2h"])).toEqual([30, 120]);
+    expect(rowReminderSchedule(["remind:off"])).toBeNull();
+    expect(rowReminderSchedule(["remind:nonsense"])).toBeUndefined();
+    expect(rowReminderSchedule(["mission:x"])).toBeUndefined();
+    expect(effectiveReminderSchedule(["remind:30m"], [60])).toEqual([30]);
+    expect(effectiveReminderSchedule(["remind:off"], [60])).toBeNull();
+    expect(effectiveReminderSchedule(["remind:nonsense"], [60])).toEqual([60]);
+    expect(effectiveReminderSchedule([], [60])).toEqual([60]);
+    expect(effectiveReminderSchedule([], undefined)).toBeNull();
+  });
+
+  it("is saved with the Slack config and refused when it is not whole minutes", () => {
+    const home = mkdtempSync(join(tmpdir(), "reminder-config-"));
+    try {
+      saveConfig({ ...DEFAULT_CONFIG, humanReminders: { backoffMinutes: [60, 180] } }, home);
+      expect(loadConfig(home).humanReminders).toEqual({ backoffMinutes: [60, 180] });
+      expect(() => saveConfig({ ...DEFAULT_CONFIG, humanReminders: { backoffMinutes: [] } }, home)).toThrow(/humanReminders/);
+      expect(() => saveConfig({ ...DEFAULT_CONFIG, humanReminders: { backoffMinutes: [1.5] } }, home)).toThrow(/humanReminders/);
+      saveConfig({ ...DEFAULT_CONFIG }, home);
+      expect(loadConfig(home).humanReminders).toBeUndefined();
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+});
+
+describe("timed reminders for a pending human ask", () => {
+  let db: Database.Database;
+  let repo: QueueRepository;
+  let home: string;
+  let quiet: HumanQuietStore;
+  let wire: ReturnType<typeof buildSlackGatewayWire>;
+  let posts: Array<Record<string, unknown>>;
+  let base: number;
+
+  beforeEach(() => {
+    db = createDb(); migrate(db, ALL_MIGRATIONS);
+    repo = new QueueRepository(db, new EventBus(db), { validateRig: () => true, loadHumanRegistry: () => registry as never });
+    home = mkdtempSync(join(tmpdir(), "reminders-"));
+    quiet = new HumanQuietStore(db);
+    posts = [];
+    const secrets = join(home, "slack.env");
+    writeFileSync(secrets, "SLACK_BOT_TOKEN=xoxb-EXAMPLE-fake\n", { mode: 0o600 });
+    saveConfig({ ...DEFAULT_CONFIG, enabled: true, channel: "C-TEST", secretsEnvFile: secrets }, home);
+    wire = buildSlackGatewayWire({
+      home, queueRepo: repo, registry: { loadHumanRegistry: () => registry as never, resolveSlackHandle }, outboundIntervalMs: 3_600_000,
+      fetchImpl: async (url, init) => {
+        if (String(url).includes("chat.postMessage")) {
+          posts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+          return new Response(JSON.stringify({ ok: true, ts: `1724.${100 + posts.length}` }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ ok: true, messages: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    });
+    wire.startServices?.();
+  });
+  afterEach(() => { wire.stop(); db.close(); rmSync(home, { recursive: true, force: true }); });
+
+  const setSchedule = (backoffMinutes: number[] | undefined) =>
+    saveConfig({ ...DEFAULT_CONFIG, enabled: true, channel: "C-TEST", secretsEnvFile: join(home, "slack.env"), ...(backoffMinutes ? { humanReminders: { backoffMinutes } } : {}) }, home);
+  const notes = (row: QueueItem) => repo.listTransitions(row.qitemId).map((t) => t.transitionNote ?? "");
+  const remindersPosted = (row: QueueItem) => notes(row).filter((n) => n.startsWith(REMINDER_POSTED_PREFIX + " "));
+
+  /** The ask, posted through the wire; its receipt is stamped at the fixed base time so the waits are exact. */
+  async function postedAsk(extra: Record<string, unknown> = {}): Promise<QueueItem> {
+    const row = await repo.create({ sourceSession: "asker@r", destinationSession: `${HUMAN}@external`, body: "Choose the window", summary: "Choose",
+      humanIntent: "decision", humanAlert: true, nudge: false, ...extra } as never) as QueueItem;
+    const alert = (await makeQueuePorts(repo, { loadHumanRegistry: () => registry } as never).listHumanAlerts({ minimumLevel: "RECORD" })).find((a) => a.qitemId === row.qitemId)!;
+    wire.dispatcher.dispatch(OUTBOUND_OP, alert.destinationSession!, toPayload(alert));
+    await vi.waitFor(() => expect(notes(row).some((n) => n.startsWith("slack-owner-notification-posted "))).toBe(true));
+    base = Date.now();
+    db.prepare("UPDATE queue_transitions SET ts = ? WHERE qitem_id = ? AND transition_note LIKE 'slack-owner-notification-posted %'").run(new Date(base).toISOString(), row.qitemId);
+    return row;
+  }
+
+  const evaluate = (minutesAfterBase: number) => runHumanReminders({ queueRepo: repo, home, registry: { loadHumanRegistry: () => registry as never },
+    dispatch: (op, ref, payload, opts) => wire.dispatcher.dispatch(op, ref, payload, opts as never), now: new Date(base + minutesAfterBase * MIN) });
+  /** Run one evaluation and, when it dispatched, wait for the post's receipt, then stamp it at the simulated time. */
+  async function remind(row: QueueItem, minutesAfterBase: number): Promise<number> {
+    const before = remindersPosted(row).length;
+    const { dispatched } = await evaluate(minutesAfterBase);
+    if (dispatched > 0) {
+      await vi.waitFor(() => expect(remindersPosted(row)).toHaveLength(before + 1));
+      db.prepare("UPDATE queue_transitions SET ts = ? WHERE qitem_id = ? AND transition_note LIKE ?")
+        .run(new Date(base + minutesAfterBase * MIN).toISOString(), row.qitemId, `${REMINDER_POSTED_PREFIX} %ordinal=${before + 1} %`);
+    }
+    return dispatched;
+  }
+
+  it("with no setting and no row tag, nothing is ever reminded", async () => {
+    const row = await postedAsk();
+    expect(await evaluate(24 * 60)).toMatchObject({ dispatched: 0, idleReason: "no reminder schedule is set" });
+    expect(posts).toHaveLength(1);
+    expect(remindersPosted(row)).toEqual([]);
+  });
+
+  it("reminds at the backoff times in the ask's own thread, then stops", async () => {
+    setSchedule([60, 180, 480]);
+    const row = await postedAsk();
+    expect(posts[0]?.thread_ts).toBeUndefined();
+    const root = new ThreadSeatMap(db).resolveByConversation(row.qitemId)!;
+
+    expect(await remind(row, 59)).toBe(0);
+    expect(await remind(row, 61)).toBe(1);
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toMatchObject({ channel: "C-TEST", thread_ts: root.threadTs });
+    expect(String(posts[1]!.text)).toContain("Reminder: still waiting on this question");
+    expect(posts[1]!.text).not.toBe(posts[0]!.text);
+
+    expect(await remind(row, 61 + 179)).toBe(0);
+    expect(await remind(row, 61 + 181)).toBe(1);
+    expect(await remind(row, 61 + 181 + 479)).toBe(0);
+    expect(await remind(row, 61 + 181 + 481)).toBe(1);
+    expect(posts).toHaveLength(4);
+    expect(posts.slice(1).every((p) => p.thread_ts === root.threadTs)).toBe(true);
+
+    expect(await remind(row, 100 * 60)).toBe(0);
+    expect(posts).toHaveLength(4);
+    expect(remindersPosted(row)).toHaveLength(3);
+    expect(reminderState(repo.transitionLog.listForQitem(row.qitemId), `${row.qitemId}:${(repo.transitionLog.latestOwnerNotificationForQitem(row.qitemId))!.transitionId}`).sent).toBe(3);
+  });
+
+  it("shows the count and the cap in rig queue show", async () => {
+    setSchedule([60, 180]);
+    const row = await postedAsk();
+    await remind(row, 61);
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("queueRepo" as never, repo); c.set("eventBus" as never, new EventBus(db)); await next(); });
+    app.route("/api/queue", queueRoutes());
+    const previous = process.env.OPENRIG_HOME;
+    process.env.OPENRIG_HOME = home;
+    try {
+      const shown = await (await app.request(`/api/queue/${row.qitemId}`)).json();
+      expect(shown.humanReminders).toMatchObject({ sent: 1, cap: 2 });
+    } finally { if (previous === undefined) delete process.env.OPENRIG_HOME; else process.env.OPENRIG_HOME = previous; }
+  });
+
+  it("posts no reminder inside quiet hours, and posts it once they end", async () => {
+    setSchedule([60]);
+    const row = await postedAsk();
+    quiet.setUntil(HUMAN, { until: new Date(base + 120 * MIN), timezone: "UTC", setBy: "t", now: new Date(base) });
+    expect(await remind(row, 61)).toBe(0);
+    expect(await remind(row, 119)).toBe(0);
+    expect(posts).toHaveLength(1);
+    quiet.end(HUMAN, { endedBy: "t", now: new Date() }); // the gateway checks quiet hours on the real clock too
+    expect(await remind(row, 121)).toBe(1);
+    expect(posts).toHaveLength(2);
+  });
+
+  it("a reminder dispatched before quiet hours began posts nothing at post time", async () => {
+    setSchedule([60]);
+    const row = await postedAsk();
+    const payload = { ...toPayload((await makeQueuePorts(repo, { loadHumanRegistry: () => registry } as never).listOpenAsks({ minimumLevel: "RECORD" })).find((e) => e.item.qitemId === row.qitemId)!.item),
+      humanReminder: { ordinal: 1, of: 1 } };
+    expect(reminderMayPost(repo, payload)).toBe(true);
+    quiet.setUntil(HUMAN, { until: new Date(Date.now() + 60 * MIN), timezone: "UTC", setBy: "t", now: new Date() });
+    expect(reminderMayPost(repo, payload)).toBe(false);
+  });
+
+  it("answering or closing the row cancels its reminders, including one still waiting to post", async () => {
+    setSchedule([60, 60]);
+    const answered = await postedAsk();
+    const payload = { ...toPayload((await makeQueuePorts(repo, { loadHumanRegistry: () => registry } as never).listOpenAsks({ minimumLevel: "RECORD" })).find((e) => e.item.qitemId === answered.qitemId)!.item),
+      humanReminder: { ordinal: 1, of: 2 } };
+    repo.update({ qitemId: answered.qitemId, actorSession: `${HUMAN}@external`, state: "done", closureReason: "no-follow-on", transitionNote: "answered" });
+    expect(reminderMayPost(repo, payload)).toBe(false);
+    expect(await remind(answered, 61)).toBe(0);
+
+    const closed = await postedAsk();
+    repo.update({ qitemId: closed.qitemId, actorSession: "asker@r", state: "canceled", transitionNote: "no longer needed" });
+    expect(await remind(closed, 61)).toBe(0);
+    expect(posts).toHaveLength(2);
+  });
+
+  it("a second reminder is never posted for the same step, however often the job runs", async () => {
+    setSchedule([60, 600]);
+    const row = await postedAsk();
+    expect(await remind(row, 61)).toBe(1);
+    expect(await remind(row, 62)).toBe(0);
+    expect(await remind(row, 63)).toBe(0);
+    expect(posts).toHaveLength(2);
+  });
+
+  it("a row's own tag sets or disables reminders for that row against the rig's setting", async () => {
+    const own = await postedAsk({ tags: ["remind:30m"] });
+    expect(await remind(own, 31)).toBe(1);
+    setSchedule([60]);
+    const off = await postedAsk({ tags: ["remind:off"] });
+    expect(await remind(off, 61)).toBe(0);
+    expect(remindersPosted(off)).toEqual([]);
+  });
+
+  it("posts nothing for an ask with no open thread, rather than a new top-level message", async () => {
+    setSchedule([60]);
+    const row = await postedAsk();
+    db.prepare("DELETE FROM thread_seat_map WHERE conversation_id = ?").run(row.qitemId);
+    expect(await remind(row, 61)).toBe(0);
+    expect(posts).toHaveLength(1);
+  });
+
+  it("never reminds a person of an update", async () => {
+    setSchedule([60]);
+    await postedAsk({ humanIntent: "update", humanAlert: false });
+    expect(await evaluate(61)).toMatchObject({ dispatched: 0 });
+  });
+});

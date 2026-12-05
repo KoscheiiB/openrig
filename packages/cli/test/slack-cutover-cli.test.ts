@@ -135,6 +135,26 @@ describe("S10 CLI cutover — config surfaces survive on the daemon-homed module
     expect(logs.join("\n")).toContain("on");
   });
 
+  it("saves, shows and clears the human reminder schedule, and refuses one it can't read", async () => {
+    const home = mkdtempSync(join(tmpdir(), "slack-reminders-"));
+    homes.push(home);
+    const logs: string[] = [];
+    const deps: SlackDeps = { home, log: message => logs.push(message), clientFactory: () => ({ get: async () => { throw new Error("offline"); } }) };
+    const saved = () => JSON.parse(readFileSync(join(home, "slack-connector.json"), "utf8"));
+    await run(slackCommand(deps), ["setup", "--human-reminders", "1h,3h,8h"]);
+    expect(saved().humanReminders).toEqual({ backoffMinutes: [60, 180, 480] });
+    logs.length = 0;
+    await run(slackCommand(deps), ["status"]);
+    expect(logs.join("\n")).toContain("1h,3h,8h");
+    process.exitCode = 0;
+    await run(slackCommand(deps), ["setup", "--human-reminders", "soon"]);
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+    expect(saved().humanReminders).toEqual({ backoffMinutes: [60, 180, 480] });
+    await run(slackCommand(deps), ["setup", "--human-reminders", "off"]);
+    expect(saved().humanReminders).toBeUndefined();
+  });
+
   it("retires the legacy alert-tag setup knob", () => {
     const { deps } = makeDeps();
     const setup = slackCommand(deps).commands.find((command) => command.name() === "setup");

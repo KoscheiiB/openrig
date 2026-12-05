@@ -148,6 +148,12 @@ never silently clipped. Shorten the brief or related detail as directed. Inspect
 the failed row, then deliberately cancel/replace the authored request if its
 content needs correction; a timeout alone is never a reason to replace it.
 
+A decision that goes unanswered can be reminded about: `--remind 1h,3h,8h` on
+`rig queue create` (or `--remind off`) sets the waits for that row, overriding the
+rig's `rig slack setup --human-reminders`. Each reminder is a short message in the
+ask's own thread, none posts in quiet hours, none follows an answer or a close, and
+`rig queue show` reports how many were sent. Without a setting nothing is reminded.
+
 A follow-up **update** about earlier work ("the change you approved is merged")
 can post into that item's thread with `--reply-to <earlier-qitem-id>`. It is
 accepted only with `--human-intent update`. Name the item whose thread the
