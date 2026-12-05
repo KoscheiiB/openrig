@@ -49,7 +49,7 @@ const group = (calls: number, totalTokens: number, costUsd: number | null, seats
   byRole: seats.map(([, role, n, tokens]) => ({ role, calls: n, totalTokens: tokens, costUsd: null, unpricedCalls: 0, shareOfTokens: tokens / totalTokens, shareOfCost: null })),
 });
 const MIXED = {
-  ...{ since: null },
+  since: null,
   missions: [{ mission: "M2", ...group(3, 90, 0.5, [["impl@r", "implementer", 3, 90]], 2) }],
   overhead: group(0, 0, null, []),
   total: group(3, 90, 0.5, [], 2),

@@ -12,7 +12,7 @@
 // Pi seats from their entries, so samples of that source are left out.
 import type { Database } from "better-sqlite3";
 import { hasClientCostColumns } from "./usage-samples-store.js";
-import { hasPiUsageEntriesTable } from "./pi-usage-entries-store.js";
+import { hasPiUsageEntriesTable, PI_USAGE_SAMPLE_SOURCE } from "./pi-usage-entries-store.js";
 import { MISSION_TAG, tagValues } from "./current-work.js";
 import { resolveSessionNodeId } from "./queue-owner.js";
 import { composedSeatNode } from "./rig-brake.js";
@@ -271,12 +271,13 @@ function loadRoles(db: Database): { bySession: Map<string, string>; byNode: Map<
 
 type RoleOf = (seat: string, key: string) => string;
 
-function piCalls(db: Database, sinceIso: string | undefined, keyOf: ReturnType<typeof seatKeyResolver>, roleOf: RoleOf): UsageCall[] {
+/** Every own entry, whatever the window: whether a call has an earlier one in its session must not depend on `--since`. */
+function piCalls(db: Database, keyOf: ReturnType<typeof seatKeyResolver>, roleOf: RoleOf): UsageCall[] {
   if (!hasPiUsageEntriesTable(db)) return [];
   const rows = db.prepare(
     `SELECT seat_session, node_id, pi_session_id, entry_timestamp, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_total
-       FROM pi_usage_entries WHERE origin = 'own' ${sinceIso ? "AND entry_timestamp >= ? " : ""}ORDER BY entry_timestamp ASC, id ASC`,
-  ).all(...(sinceIso ? [sinceIso] : [])) as Array<{
+       FROM pi_usage_entries WHERE origin = 'own' ORDER BY entry_timestamp ASC, id ASC`,
+  ).all() as Array<{
     seat_session: string; node_id: string | null; pi_session_id: string; entry_timestamp: string; input_tokens: number; output_tokens: number;
     cache_read_tokens: number; cache_write_tokens: number; cost_total: number | null;
   }>;
@@ -296,8 +297,6 @@ function piCalls(db: Database, sinceIso: string | undefined, keyOf: ReturnType<t
   return out;
 }
 
-const PI_SAMPLE_SOURCE = "pi_usage_entries";
-
 function sampleCalls(db: Database, keyOf: ReturnType<typeof seatKeyResolver>, roleOf: RoleOf): UsageCall[] {
   const cost = hasClientCostColumns(db);
   const rows = db.prepare(
@@ -312,7 +311,7 @@ function sampleCalls(db: Database, keyOf: ReturnType<typeof seatKeyResolver>, ro
   const previous = new Map<string, { input: number; output: number; cost: number | null }>();
   const out: UsageCall[] = [];
   for (const r of rows) {
-    if (r.source === PI_SAMPLE_SOURCE) continue;
+    if (r.source === PI_USAGE_SAMPLE_SOURCE) continue;
     const atMs = Date.parse(r.captured_at);
     if (!Number.isFinite(atMs) || r.total_input_tokens === null || r.total_output_tokens === null) continue;
     const counter = JSON.stringify([r.seat_session, r.node_id, r.source, r.native_session_id ?? null]);
@@ -339,7 +338,7 @@ export function computeMissionUsage(db: Database, q: { sinceIso?: string; missio
   const roleOf: RoleOf = (seat, key) => roles.byNode.get(key) ?? roles.bySession.get(seat) ?? UNKNOWN_ROLE;
   const keyOf = seatKeyResolver(db);
   const inRange = (c: UsageCall) => sinceMs === null || c.atMs >= sinceMs;
-  const pi = piCalls(db, sinceMs !== null && Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString() : undefined, keyOf, roleOf).filter(inRange);
+  const pi = piCalls(db, keyOf, roleOf).filter(inRange);
   const samples = sampleCalls(db, keyOf, roleOf).filter(inRange);
   const calls = [...pi, ...samples].sort((a, b) => a.atMs - b.atMs);
   const attributed = attributeMissionUsage(loadCustody(db, keyOf), calls, { mission: q.mission });

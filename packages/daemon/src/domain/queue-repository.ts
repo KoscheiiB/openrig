@@ -2447,9 +2447,10 @@ export class QueueRepository {
     return result();
   }
 
-  /** An ended rig brake wakes each agent seat of the rig that has a pending row once. A seat with a pending wake notice
-   *  gets its oldest one released through the same drain a delivery-drain END uses; a seat whose notice was already
-   *  delivered before the brake gets one wake for its oldest pending row. Returns the seats woken. */
+  /** An ended rig brake wakes each agent seat of the rig that has a pending row once, and only a row that was meant to
+   *  wake it (a row sent with nudge:false has no wake notice and stays quiet). A seat with a pending wake notice gets its
+   *  oldest one released through the same drain a delivery-drain END uses; a seat whose notice was already delivered
+   *  before the brake gets one wake for its oldest such row. Returns the seats woken. */
   async releaseBrakeWakes(rigId: string): Promise<{ seats: string[] }> {
     const brakes = this.deliveryDrains.brakes;
     const inRig = new Map<string, boolean>();
@@ -2465,9 +2466,11 @@ export class QueueRepository {
     for (const notice of notices) {
       if (!noticeOf.has(notice.destination) && agentInRig(notice.destination)) noticeOf.set(notice.destination, notice.outboxId);
     }
-    const rows = this.db.prepare(`SELECT qitem_id AS qitemId, source_session AS source, destination_session AS destination FROM queue_items
-      WHERE state = 'pending' AND claimed_at IS NULL ORDER BY ts_created, rowid`)
-      .all() as Array<{ qitemId: string; source: string; destination: string }>;
+    const rows = this.db.prepare(`SELECT qitem_id AS qitemId, source_session AS source, destination_session AS destination FROM queue_items q
+      WHERE state = 'pending' AND claimed_at IS NULL
+        AND EXISTS (SELECT 1 FROM outbox_entries o WHERE o.audit_pointer = q.qitem_id AND substr(o.outbox_id, 1, ?) = ?)
+      ORDER BY ts_created, rowid`)
+      .all(WAKE_INTENT_PREFIX.length, WAKE_INTENT_PREFIX) as Array<{ qitemId: string; source: string; destination: string }>;
     const bare = new Map<string, { qitemId: string; source: string }>();
     for (const row of rows) {
       if (!noticeOf.has(row.destination) && !bare.has(row.destination) && agentInRig(row.destination)) bare.set(row.destination, row);

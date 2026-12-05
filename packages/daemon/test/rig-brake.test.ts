@@ -12,6 +12,9 @@ import { OutboxHandler, WAKE_INTENT_PREFIX } from "../src/domain/outbox-handler.
 import { RigBrakeStore } from "../src/domain/rig-brake.js";
 import { RigDeliveryDrainStore } from "../src/domain/rig-delivery-drain.js";
 import { RigRepository } from "../src/domain/rig-repository.js";
+import { WatchdogJobsRepository } from "../src/domain/watchdog-jobs-repository.js";
+import { WatchdogHistoryLog } from "../src/domain/watchdog-history-log.js";
+import { WatchdogPolicyEngine } from "../src/domain/watchdog-policy-engine.js";
 import { runStuckSweep, createStuckSweepStatus, findingDedupTag } from "../src/domain/queue-stuck-sweep.js";
 
 const jsonPost = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -242,6 +245,19 @@ describe("rig brake over the queue", () => {
     } finally { db.close(); }
   });
 
+  it("does not wake a seat for a row sent without a nudge", async () => {
+    const { db, queue, app, sends } = setup();
+    try {
+      await app.request("/api/rigs/r1/brake", jsonPost({ reason: "hold" }));
+      await queue.create({ sourceSession: "lead@gamma", destinationSession: "worker@alpha", body: "quiet", nudge: false });
+      await queue.create({ sourceSession: "lead@gamma", destinationSession: "checker@alpha", body: "loud" });
+      await app.request("/api/rigs/r1/brake/off", jsonPost({}));
+      await vi.waitFor(() => expect(sends.map((s) => s.session)).toEqual(["checker@alpha"]));
+      await settle();
+      expect(sends.map((s) => s.session)).toEqual(["checker@alpha"]);
+    } finally { db.close(); }
+  });
+
   it("does nothing when the expiry sweep runs after the database is closed", async () => {
     const { db, queue } = setup();
     db.close();
@@ -315,6 +331,38 @@ describe("rig brake and the stuck sweep", () => {
       const findings = (id: string) => (db.prepare("SELECT qitem_id FROM queue_items WHERE tags LIKE ?").all('%"' + findingDedupTag("overdue-claim", id) + '"%')).length;
       expect(findings(heldRow.qitemId)).toBe(0);
       expect(findings(otherRow.qitemId)).toBe(1);
+    } finally { db.close(); }
+  });
+});
+
+describe("rig brake and the watchdog reminder", () => {
+  it("skips a reminder to a braked seat without recording it, and delivers it once the brake is off", async () => {
+    const db = freshDb();
+    try {
+      const rigs = new RigRepository(db);
+      const queue = new QueueRepository(db, new EventBus(db), { validateRig: () => true });
+      const held = rigs.createRig("held-one");
+      const other = rigs.createRig("other-two");
+      rigs.addNode(held.id, "worker", { runtime: "claude-code" });
+      rigs.addNode(other.id, "worker", { runtime: "claude-code" });
+      const jobs = new WatchdogJobsRepository(db);
+      const history = new WatchdogHistoryLog(db);
+      const makeJob = (session: string) => jobs.register({ policy: "periodic-reminder", targetSession: session, registeredBySession: "owner@third",
+        intervalSeconds: 1, specYaml: JSON.stringify({ target: { session }, message: "work" }) });
+      const heldJob = makeJob("worker@held-one");
+      const otherJob = makeJob("worker@other-two");
+      const deliver = vi.fn(async () => ({ status: "ok" as const }));
+      const engine = new WatchdogPolicyEngine({ jobsRepo: jobs, historyLog: history, eventBus: new EventBus(db), deliver,
+        deliveryDeferred: (jobId, session) => queue.deliveryDrains.holds(session, jobId) });
+      queue.deliveryDrains.brakes.on(held.id, { reason: "hold", untilAt: null });
+      expect((await engine.evaluate(heldJob)).outcome).toMatchObject({ action: "skip", reason: "rig_delivery_drain" });
+      expect(history.countForJob(heldJob.jobId)).toBe(0);
+      expect(deliver).not.toHaveBeenCalled();
+      await engine.evaluate(otherJob);
+      expect(deliver).toHaveBeenCalledTimes(1);
+      queue.deliveryDrains.brakes.off(held.id);
+      await engine.evaluate(heldJob);
+      expect(deliver).toHaveBeenCalledTimes(2);
     } finally { db.close(); }
   });
 });

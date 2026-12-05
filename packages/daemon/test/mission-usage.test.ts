@@ -82,6 +82,15 @@ describe("computeMissionUsage", () => {
     expect(coldRewriteOf({ freshInput: 1, cacheWrite: 0, cacheRead: 0, output: 9, inputUnsplit: 0 }, true)).toBeNull();
   });
 
+  it("flags cold rewrites the same with and without --since", () => {
+    const db = seed();
+    const withoutWindow = computeMissionUsage(db, {});
+    const inWindow = computeMissionUsage(db, { sinceIso: at(11) });
+    expect(inWindow.total.calls).toBe(withoutWindow.total.calls - 1);
+    expect(inWindow.total.coldRewrites).toBe(withoutWindow.total.coldRewrites);
+    expect(inWindow.missions[0]!.coldRewrites).toBe(1);
+  });
+
   it("calls a session's first call cold only when an earlier call could have left a cache to expire", () => {
     const heavy = { freshInput: 10, cacheWrite: 900, cacheRead: 0, output: 5, inputUnsplit: 0 };
     expect(coldRewriteOf(heavy, false)).toBe(false);

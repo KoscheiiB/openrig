@@ -85,6 +85,34 @@ describe("rig parked (S19 A7)", () => {
     }
   });
 
+  it("says a rig brake is on before the diagnosis, and says nothing without one", async () => {
+    const braked = await stubParkedDaemon({
+      ok: true, brake: { reason: "allowance low", startedAt: "2026-12-01T10:00:00.000Z", untilAt: null },
+      rig: { parked: true, reason: "1 seat(s) parked", seats: [SEAT_DIAG] },
+    });
+    process.env.OPENRIG_URL = braked.url;
+    try {
+      const p = createProgram();
+      p.exitOverride();
+      await p.parseAsync(["node", "rig", "parked"]);
+      const out = logSpy.mock.calls.map((c) => String(c[0]));
+      expect(out[0]).toBe("brake on: allowance low; nudges are held, rows stay pending");
+    } finally {
+      braked.server.close();
+    }
+    logSpy.mockClear();
+    const free = await stubParkedDaemon({ ok: true, rig: { parked: true, reason: "1 seat(s) parked", seats: [SEAT_DIAG] } });
+    process.env.OPENRIG_URL = free.url;
+    try {
+      const p = createProgram();
+      p.exitOverride();
+      await p.parseAsync(["node", "rig", "parked"]);
+      expect(logSpy.mock.calls.map((c) => String(c[0])).join("\n")).not.toContain("brake on");
+    } finally {
+      free.server.close();
+    }
+  });
+
   it("seat-level --json passes the full diagnosis through (both confidences visible)", async () => {
     const { server, url } = await stubParkedDaemon({ ok: true, seat: SEAT_DIAG });
     process.env.OPENRIG_URL = url;

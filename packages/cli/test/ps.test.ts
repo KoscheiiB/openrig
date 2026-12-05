@@ -202,6 +202,20 @@ describe("Ps CLI", () => {
     expect(stringWidth(row)).toBeLessThanOrEqual(98);
   });
 
+  it("ps names a rig brake above the table, for the braked rig only", async () => {
+    psData = [
+      { rigId: "rig-1", name: "held", nodeCount: 1, runningCount: 1, status: "running", lifecycleState: "running",
+        brake: { reason: "allowance low", startedAt: "2026-12-01T10:00:00.000Z", untilAt: "2026-12-01T12:00:00.000Z" } },
+      { rigId: "rig-2", name: "free", nodeCount: 1, runningCount: 1, status: "running", lifecycleState: "running" },
+    ];
+    const { logs } = await captureLogs(async () => {
+      await makeCmd().parseAsync(["node", "rig", "ps"]);
+    });
+    const brakeLines = logs.filter((line) => line.startsWith("Brake on"));
+    expect(brakeLines).toEqual(["Brake on (held): allowance low (ends 2026-12-01T12:00:00.000Z); lift with: rig brake off held"]);
+    expect(logs.findIndex((line) => line.startsWith("Brake on"))).toBeLessThan(logs.findIndex((line) => line.startsWith("RIG")));
+  });
+
   it.each([false, true])("ps separates the footer when hidden history is %s", async (hiddenHistory) => {
     psData = [{ rigId: "rig-1", name: "live", nodeCount: 1, runningCount: 1, status: "running" }];
     if (hiddenHistory) {

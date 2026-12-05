@@ -8,7 +8,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, unli
 import { resolveCodexDbPaths } from "./codex-thread-id.js";
 import { declaredRuntimeHomes } from "./seat-runtime-home.js";
 import type { ContextUsage, ContextUnknownReason } from "./types.js";
-import { hasPiUsageEntriesTable } from "./pi-usage-entries-store.js";
+import { hasPiUsageEntriesTable, PI_USAGE_SAMPLE_SOURCE } from "./pi-usage-entries-store.js";
 import { parseSqliteUtcMs } from "./sqlite-time.js";
 import {
   contextUsageDirectory,
@@ -251,7 +251,7 @@ export class ContextUsageStore {
     return {
       availability: "known",
       reason: null,
-      source: "pi_usage_entries",
+      source: PI_USAGE_SAMPLE_SOURCE,
       usedPercentage: null,
       remainingPercentage: null,
       contextWindowSize: null,
