@@ -100,6 +100,8 @@ const LIST_LIMIT_HEADER = "X-OpenRig-Limit";
 const LIST_TRUNCATED_HEADER = "X-OpenRig-Truncated";
 /** QueueRepository's default for list and listAttention, applied here so the route can read one row past it. */
 const LIST_DEFAULT_LIMIT = 100;
+/** The most rows one GET /list page returns. A larger or negative limit reads as this, and the page is marked cut. */
+const LIST_MAX_LIMIT = 1000;
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -2732,7 +2734,8 @@ export function queueRoutes(): Hono {
     const targetRepo = c.req.query("targetRepo") || undefined;
     const parsedLimit = queryLimit(c);
     if (!parsedLimit.ok) return parsedLimit.response;
-    const pageLimit = parsedLimit.limit ?? LIST_DEFAULT_LIMIT;
+    const pageLimit = parsedLimit.limit === undefined ? LIST_DEFAULT_LIMIT
+      : parsedLimit.limit < 0 ? LIST_MAX_LIMIT : Math.min(parsedLimit.limit, LIST_MAX_LIMIT);
     const asSession = c.req.query("as") || undefined;
     const compact = c.req.query("compact") === "1";
     const rig = c.req.query("rig") || undefined;

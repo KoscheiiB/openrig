@@ -2624,8 +2624,8 @@ describe("queue routes", () => {
     expect(await read("")).toEqual({ status: 200, ids, limit: "100", truncated: "0" });
     // A zero limit still returns no rows, and now says whether any matched.
     expect(await read("&limit=0")).toEqual({ status: 200, ids: [], limit: "0", truncated: "1" });
-    // A negative limit doesn't bound the read in SQLite, so nothing is cut and nothing is claimed.
-    expect(await read("&limit=-1")).toEqual({ status: 200, ids, limit: null, truncated: null });
+    // A negative limit reads as the largest page, and says so.
+    expect(await read("&limit=-1")).toEqual({ status: 200, ids, limit: "1000", truncated: "0" });
 
     // Without a limit the read still goes one row past the default: 101 matches come back as 100, marked cut.
     for (let i = 0; i < 98; i++) {
@@ -2634,6 +2634,33 @@ describe("queue routes", () => {
     const page = await read("");
     expect({ rows: (page.ids as string[]).length, limit: page.limit, truncated: page.truncated }).toEqual({ rows: 100, limit: "100", truncated: "1" });
     expect((page.ids as string[]).includes(ids[2]!)).toBe(false);
+  });
+
+  it("GET /api/queue/list caps the page at 1000 rows and marks it cut, for a large or negative limit", async () => {
+    for (let i = 0; i < 1002; i++) {
+      await queueRepo.create({ sourceSession: "a@r", destinationSession: "b@r", body: `row ${i}`, nudge: false });
+    }
+    const read = async (limit: string) => {
+      const res = await app.request(`/api/queue/list?destinationSession=b@r&compact=1&limit=${limit}`);
+      return {
+        rows: ((await res.json()) as unknown[]).length,
+        limit: res.headers.get("X-OpenRig-Limit"),
+        truncated: res.headers.get("X-OpenRig-Truncated"),
+      };
+    };
+    expect(await read("1000")).toEqual({ rows: 1000, limit: "1000", truncated: "1" });
+    expect(await read("100000")).toEqual({ rows: 1000, limit: "1000", truncated: "1" });
+    expect(await read("-1")).toEqual({ rows: 1000, limit: "1000", truncated: "1" });
+    expect(await read("1001")).toEqual({ rows: 1000, limit: "1000", truncated: "1" });
+  });
+
+  it("GET /api/queue/list?attention=1 reads at most one row past the capped page", async () => {
+    const spy = vi.spyOn(queueRepo, "listAttention");
+    for (const limit of ["100000", "-1"]) {
+      await app.request(`/api/queue/list?attention=1&limit=${limit}`);
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 1001 }));
+    }
+    spy.mockRestore();
   });
 
   it("GET /api/queue/list?attention=1 marks its cut the same way (#3572)", async () => {
