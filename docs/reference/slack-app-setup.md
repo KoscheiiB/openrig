@@ -215,7 +215,14 @@ part of OpenRig.
 
 Every ask to a person posts to Slack by default: that's their Slack subscription's `every-ask` preset. A person who wants
 Slack for urgent asks only sets `rig gateway human set <id> slack-subscription urgent-only`: then only an ask marked
-`--alert` posts, and the rest wait on Steering and the TUI. An ask marked `--alert` stands out either way (an interrupt with a mention). By default every post goes to the one channel from `rig slack setup --channel`.
+`--alert` posts, and the rest wait on Steering and the TUI. An ask marked `--alert` stands out either way (an interrupt with a mention).
+
+To be mentioned only on decisions and alerts, set the person's delivery class to A
+(`rig gateway human set <id> delivery-class A`) and leave `minimumLevelThatInterrupts` at its default, `ALERT`.
+A decision is level ALERT, so it mentions; an update is level NOTICE, so it posts without a mention. Focus and away
+do not mute class A; only `off` and quiet hours do. There is no separate setting for this.
+
+By default every post goes to the one channel from `rig slack setup --channel`.
 To follow each rig separately, post a rig's items, or a single seat's, to its own channel:
 
 ```bash

@@ -118,6 +118,11 @@ an earlier item's thread: `--human-intent update --alert --reply-to <earlier-qit
 posts in that thread and mentions the person, under the same quiet hours and
 availability as any alert. Without `--alert` a threaded update never mentions.
 
+To mention the person only on decisions and alerts, set their delivery class to A
+(`rig gateway human set <id> delivery-class A`) and keep `minimumLevelThatInterrupts` at its
+default, `ALERT`. A decision is level ALERT, so it mentions; an update is level NOTICE, so it posts
+without a mention. Focus and away do not mute class A; only `off` and quiet hours do.
+
 Before asking a **decision**, check whether the person has a mode on with a
 decision room: what they said the team may decide for them meanwhile.
 
