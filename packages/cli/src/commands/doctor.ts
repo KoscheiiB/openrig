@@ -429,8 +429,54 @@ export function runDoctorChecks(deps: DoctorDeps, providerChecks: DoctorCheck[] 
   asyncChecks.push(buildTmuxControlModeCheck(deps, daemonBase));
   asyncChecks.push(portCheck.then(() => terminalServerCheck(healthBody)));
   asyncChecks.push(buildSpecConformanceCheck(deps));
+  asyncChecks.push(buildStartupContextCheck(deps, daemonBase));
 
   return { checks, portCheck, asyncChecks };
+}
+
+interface StartupContextSeat {
+  seat: { logicalId: string; rigName: string };
+  totalBytes: number;
+  estimatedTokens: number;
+  topSources: Array<{ name: string; bytes: number }>;
+  limitBytes: number | null;
+  overLimit: boolean | null;
+  trim?: { source: string };
+}
+
+/**
+ * #26 — what each Claude seat loads at start: an estimate (bytes / 4), the largest three sources, and a warning for a
+ * seat over its `startup_context_limit_bytes`. Read from the daemon's startup report, so it skips when none answers.
+ */
+async function buildStartupContextCheck(deps: DoctorDeps, daemonBase: string): Promise<DoctorCheck> {
+  const name = "startup_context";
+  let seats: StartupContextSeat[] | null = null;
+  try {
+    await fetchWithTimeout((deps.fetch ?? globalThis.fetch) as typeof fetch, `${daemonBase}/api/seat/startup-report`, {}, {
+      timeoutMs: deps.ownerReportTimeoutMs ?? DOCTOR_HTTP_TIMEOUT_MS,
+      timeoutMessage: "Doctor's startup report read timed out.",
+      consumeResponse: async res => {
+        const body = res.ok && res.json ? (await res.json()) as { seats?: unknown } : undefined;
+        if (body && Array.isArray(body.seats)) seats = body.seats as StartupContextSeat[];
+        else await res.body?.cancel();
+      },
+    });
+  } catch { /* no daemon, or one from before this route */ }
+  if (!seats) return { name, status: "skipped", message: "The daemon didn't report what its Claude seats load at start (it isn't running, or it's older than this check)." };
+  const reports: StartupContextSeat[] = seats;
+  if (reports.length === 0) return { name, status: "skipped", message: "No Claude seats in an active rig." };
+  const lines = reports.map((report) => {
+    const largest = report.topSources.map((source) => `${source.name} ${source.bytes}`).join(", ");
+    const limit = report.overLimit ? `; OVER its limit of ${report.limitBytes} bytes, trim ${report.trim?.source}` : "";
+    return `${report.seat.logicalId}@${report.seat.rigName}: about ${report.estimatedTokens} tokens (${report.totalBytes} bytes); largest: ${largest || "none"}${limit}`;
+  });
+  const over = reports.filter((report) => report.overLimit).length;
+  return over === 0
+    ? { name, status: "pass", message: `${reports.length} Claude seat(s) at start (estimate: bytes / 4):\n       ${lines.join("\n       ")}` }
+    : {
+      name, status: "warn", message: `${over} of ${reports.length} Claude seat(s) over their start-up limit (estimate: bytes / 4):\n       ${lines.join("\n       ")}`,
+      fix: "Trim the named source, or raise startup_context_limit_bytes in the rig spec or on the member. rig seat startup-report <seat> lists every source.",
+    };
 }
 
 type TmuxControlReport = { requested?: boolean; state?: "on" | "allowed" | "off" | "undecided"; serverVersion?: string };

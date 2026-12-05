@@ -112,6 +112,8 @@ export interface NodeEntry {
   launchWrapper?: string[];
   /** The guidance files (as the spec wrote them, in launch order) this Claude seat's prompt was built from. */
   guidanceFiles?: string[];
+  /** A Claude seat's start-up size from the daemon's startup report (estimate: bytes / 4); added to --json output only. */
+  startupContext?: { totalBytes: number; estimatedTokens: number; limitBytes: number | null; overLimit: boolean | null };
   /** Slice 15 — `has-work-to-do` primitive. Derived from queue_items;
    *  NEVER derived from terminalActive. */
   hasAssignedWork?: boolean;
@@ -247,6 +249,7 @@ const ALLOWED_NODE_FIELDS = new Set([
   "communityHarness",
   "launchWrapper",
   "guidanceFiles",
+  "startupContext",
   "model",
   "modelObservation",
   "remoteControl",
@@ -814,6 +817,7 @@ export function compactNodeProjection(nodes: NodeEntry[]): Array<Record<string, 
       ...(n.communityHarness ? { communityHarness: n.communityHarness } : {}),
       ...(n.launchWrapper?.length ? { launchWrapper: n.launchWrapper } : {}),
       ...(n.guidanceFiles?.length ? { guidanceFiles: n.guidanceFiles } : {}),
+      ...(n.startupContext ? { startupContext: n.startupContext } : {}),
       model: n.model ?? null,
       // Compact tuple: [literal model, evidence source, native record time].
       // Full JSON / --fields retain the complete labelled object and occupant generation.
@@ -1082,7 +1086,7 @@ contextUsage.percent, contextUsage.state (with --nodes). Other keys are rejected
 activeCount, hasWorkCount, attentionCount, status, lifecycleState, uptime,
 latestSnapshot.
 --fields accepts (node-level, with --nodes): rigId, rigName, logicalId, podId,
-podNamespace, hostSelfId, canonicalSessionName, nodeKind, runtime, configuredAccount, communityHarness, launchWrapper, guidanceFiles, model, sessionStatus,
+podNamespace, hostSelfId, canonicalSessionName, nodeKind, runtime, configuredAccount, communityHarness, launchWrapper, guidanceFiles, startupContext (--json), model, sessionStatus,
 intentionallyStopped, standbyStopped, startupStatus, restoreOutcome, lifecycleState, tmuxAttachCommand,
 resumeCommand, resumeCommandLabel, latestError, terminalActive, hasAssignedWork,
 assignedWorkCount, pendingWorkCount, inProgressWorkCount, blockedWorkCount,
@@ -1459,6 +1463,22 @@ async function printConnectedAssistants(client: DaemonClient, rig?: string, requ
   for (const m of members) console.log(`  ${m.seat as string}  ${formatCheckIn(m)}`);
 }
 
+/** #26 — a Claude seat's start-up size, added to each seat the daemon's startup report covers; a daemon without the report
+ *  leaves the seats as they were. */
+async function attachStartupContext(client: DaemonClient, nodes: NodeEntry[], requestHeaders?: Record<string, string>): Promise<void> {
+  if (!nodes.some((n) => n.runtime === "claude-code")) return;
+  type Report = { seat: { nodeId: string } } & NonNullable<NodeEntry["startupContext"]>;
+  try {
+    const res = await client.get<{ seats?: Report[] }>("/api/seat/startup-report", requestHeaders ? { headers: requestHeaders } : undefined);
+    if (res.status >= 400 || !Array.isArray(res.data?.seats)) return;
+    const reports = new Map(res.data.seats.map((report) => [report.seat.nodeId, report]));
+    for (const node of nodes) {
+      const report = node.nodeId ? reports.get(node.nodeId) : undefined;
+      if (report) node.startupContext = { totalBytes: report.totalBytes, estimatedTokens: report.estimatedTokens, limitBytes: report.limitBytes, overLimit: report.overLimit };
+    }
+  } catch { /* no report from this daemon: the seats keep what the nodes route gave */ }
+}
+
 async function handleNodes(
   client: DaemonClient,
   opts: PsCliOptions,
@@ -1566,6 +1586,7 @@ async function handleNodes(
 
   const limited = limit !== null ? filtered.slice(0, limit) : filtered;
   const limitTruncated = limit !== null && filtered.length > limit;
+  if (opts.json) await attachStartupContext(client, limited, requestHeaders);
   const useCompact = !opts.full && !fields;
   const projected = fields
     ? selectFields(limited as unknown as Array<Record<string, unknown>>, fields)
