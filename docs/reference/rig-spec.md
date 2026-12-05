@@ -331,9 +331,10 @@ A Claude launch whose permissions OpenRig composes (the kernel and team defaults
 carries deny rules for the files that hold a login:
 
 - the four user-level files `~/.claude/settings.json`, `~/.claude/settings.local.json`, `~/.claude/.credentials.json`
-  and `~/.claude.json`;
-- the same four files in the seat's own Claude config folder, when it has one that is not `~/.claude` (an account home
-  or a `CLAUDE_CONFIG_DIR` the launch is given), by full path;
+  and `~/.claude.json`; their full path uses the `HOME` the seat's `env:` sets (member, then rig) when it sets an
+  absolute one, else the daemon's;
+- the same four files in the seat's own Claude config folder, when it has one that is not `~/.claude` (an account home,
+  or a `CLAUDE_CONFIG_DIR` the launch is given or the seat's `env:` sets), by full path;
 - the token files OpenRig records for the seat (`claude_token`, `rig provider --token-file`), by full path.
 
 The file tools are denied by path (`Read(~/.claude/settings.json)`), and the shell is denied any command that names the
