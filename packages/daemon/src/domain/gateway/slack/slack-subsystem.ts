@@ -34,6 +34,7 @@ import { InboundRouter, SLACK_THREAD_ROOT_TAG, handleEnvelope, type SocketEnvelo
 import { makeInboundSenderResolver, type RegistrySurface } from "./inbound-admission.js";
 import { ThreadSeatMap, formatPostedStamp, type ThreadMapping } from "./thread-seat-map.js";
 import { isThreadDelegate } from "./thread-delegation.js";
+import { StatusCardFlusher } from "./status-cards.js";
 import { makeThreadReader, makeThreadRouteResolver } from "./thread-routing.js";
 import { resolveInboundChannelDestination, resolveOutboundChannel, unsupportedChannelMapFields } from "./channel-map.js";
 import { resolveRigRepresentative } from "../../queue-owner.js";
@@ -1415,6 +1416,17 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   if (settlement) {
     starts.push(() => settlement.start());
     stops.push(() => settlement.stop());
+  }
+  const statusCards = outboundReady ? new StatusCardFlusher({ db: opts.queueRepo.db, token: bot!, fetchImpl: opts.fetchImpl, log,
+    onPosted: (card, messageTs) => {
+      try {
+        opts.queueRepo.update({ qitemId: card.conversationId, actorSession: "daemon@kernel",
+          transitionNote: `slack-status-card thread_ts=${card.threadTs} channel=${card.channel} message_ts=${messageTs}` });
+      } catch (e) { log(`status card stamp failed for ${card.conversationId}: ${(e as Error).message}`); }
+    } }) : null;
+  if (statusCards) {
+    starts.push(() => statusCards.start());
+    stops.push(() => statusCards.stop());
   }
   let inboundHandle: SocketInboundHandle | undefined;
   let recovery: SlackRecovery | undefined;

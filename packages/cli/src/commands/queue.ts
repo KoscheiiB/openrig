@@ -2459,6 +2459,30 @@ For a new cross-host transfer, prefer rig queue handoff --host <registered-host>
       });
     });
 
+  cmd
+    .command("status-card <qitemId>")
+    .description("Keep one status card per Slack thread, edited in place. Name the row that owns the thread (or an update that posted into it). The first call posts the card as a reply in the thread; later calls edit that message, never post another. Edits are spaced a few seconds apart per card and several updates in between leave only the last body. Only the thread's owner, or a seat it delegated the thread to, can set the card.")
+    .option("--body <text>", "The card text")
+    .option("--body-file <path>", "Read the card text from a file; - reads stdin")
+    .option("--json", "JSON output for agents")
+    .action(async (qitemId: string, opts: { body?: string; bodyFile?: string; json?: boolean }) => {
+      if (!requireSeatSession("actor")) return;
+      let body: string;
+      try {
+        body = await resolveQueueBody({ body: opts.body, bodyFile: opts.bodyFile });
+      } catch (err) {
+        emitBodyResolveError(err as Error & { fact?: string; consequence?: string; action?: string }, opts.json ?? false);
+        return;
+      }
+      const deps = getDeps();
+      await withClient(deps, async (client) => {
+        const res = await client.post<{ qitemId?: string; state?: string; cardTs?: string | null }>(
+          "/api/queue/status-card", { qitemId, body });
+        if (res.status >= 400 || opts.json) return printResult(opts.json ?? false, res.data, res.status);
+        console.log(`Status card of ${res.data.qitemId}: ${res.data.state}`);
+      });
+    });
+
   // #1933 follow-up (OPR.0.7.29.1): clear a held row's own park timer while it stays held. The CLI reads the row first
   // and sends that read as the clear's expectations, so a re-park or a change of blocker or owner in between writes
   // nothing. The actor is the seat itself (X-OpenRig-Session), as for tag and update.

@@ -1321,6 +1321,7 @@ const RIG_RECORDS: Array<{ table: string; where: string; byRigId: boolean }> = [
     where: `delivery_target_session IN ${MEMBERS} OR job_id IN (SELECT job_id FROM watchdog_jobs WHERE target_session IN ${MEMBERS})`, byRigId: false },
   { table: "watchdog_jobs", where: `target_session IN ${MEMBERS}`, byRigId: false },
   { table: "stream_subscriptions", where: `reader_session IN ${MEMBERS}`, byRigId: false },
+  { table: "thread_status_cards", where: `EXISTS (SELECT 1 FROM thread_seat_map t WHERE t.channel = thread_status_cards.channel AND t.thread_ts = thread_status_cards.thread_ts AND t.seat IN ${MEMBERS})`, byRigId: false },
   { table: "thread_seat_map", where: `seat IN ${MEMBERS}`, byRigId: false },
   { table: "thread_part_map", where: `seat IN ${MEMBERS}`, byRigId: false },
 ];

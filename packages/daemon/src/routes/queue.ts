@@ -61,8 +61,9 @@ import { HUMAN_ALERT_TAG } from "../domain/gateway/human-registry.js";
 import type { HumanQuestion } from "../domain/human-questions.js";
 import { sharedChannelFor } from "../domain/gateway/participants.js";
 import { queryLimit, SQL_LIMIT_BOUND } from "./query-limit.js";
-import { delegateThread, threadDelegationsFor } from "../domain/gateway/slack/thread-delegation.js";
+import { delegateThread, isThreadDelegate, rootForRow, threadDelegationsFor } from "../domain/gateway/slack/thread-delegation.js";
 import { ThreadSeatMap } from "../domain/gateway/slack/thread-seat-map.js";
+import { ThreadStatusCards } from "../domain/gateway/slack/status-cards.js";
 import { feedPerspective } from "../domain/feed-perspective.js";
 import { waitForQueueItem } from "../domain/queue-read-wait.js";
 import { exemptSlowOpRequest } from "../domain/slow-op-recorder.js";
@@ -2086,6 +2087,28 @@ export function queueRoutes(): Hono {
       seat: result.delegation.seat, alreadyDelegated: result.alreadyDelegated });
   });
 
+  // POST /status-card — set the body of a Slack thread's status card ({ qitemId, body }). The gateway posts the card the
+  // first time and edits that message afterwards; this only records the latest body. The caller must own the thread or hold
+  // a delegation for it.
+  app.post("/status-card", async (c) => {
+    const body = await c.req.json<{ qitemId?: unknown; body?: unknown; actorSession?: string }>().catch(() => ({} as never));
+    const identity = requireSenderIdentity(c, { verb: "queue status-card", bodyClaim: body.actorSession });
+    if (!identity.ok) return identity.response;
+    if (typeof body.qitemId !== "string" || !body.qitemId || typeof body.body !== "string" || body.body.trim() === "") {
+      return c.json({ error: "status_card_invalid", message: "qitemId and a non-empty body are required; nothing was written" }, 400);
+    }
+    const repo = getRepo(c);
+    const root = rootForRow(repo, new ThreadSeatMap(repo.db), body.qitemId);
+    if (!root) return c.json({ error: "thread_root_missing", message: `${body.qitemId} has no Slack thread` }, 409);
+    if (root.state === "closed") return c.json({ error: "thread_closed", message: `The thread of ${body.qitemId} is closed` }, 409);
+    if (root.seat !== identity.session && !isThreadDelegate(repo, root, identity.session)) {
+      return c.json({ error: "not_thread_owner", message: `Only the seat that owns the thread (${root.seat}) or a seat it delegated can set its status card` }, 403);
+    }
+    const { card, changed } = new ThreadStatusCards(repo.db).request(root, body.body);
+    return c.json({ qitemId: root.conversationId, threadTs: root.threadTs, channel: root.channel, cardTs: card.cardTs,
+      state: !changed ? "unchanged" : card.cardTs ? "edit-queued" : "post-queued" });
+  });
+
   // POST /:qitemId/clear-timer — #1933 follow-up: clear a held row's own park-generated timer while the row stays held.
   // The body carries the caller's read of the row ({ expectWakeRef, expectBlockedOn, expectDestination }); one that no
   // longer holds writes nothing (409 qitem_state_changed). The row keeps its state, owner, blocker, continuation and
@@ -2953,10 +2976,13 @@ export function queueRoutes(): Hono {
     const notes = repo.notesSinceClaim(item);
     const transfer = repo.transferFence(qitemId);
     const threadRoot = new ThreadSeatMap(repo.db).resolveByConversation(qitemId);
+    const statusCard = threadRoot ? new ThreadStatusCards(repo.db).get(threadRoot.channel, threadRoot.threadTs) : null;
     const threadDelegates = threadRoot ? threadDelegationsFor(repo, threadRoot).map((d) => ({ seat: d.seat, by: d.by })) : [];
     return c.json({
       ...item,
       ...(threadDelegates.length > 0 ? { threadDelegates } : {}),
+      ...(statusCard ? { statusCard: { cardTs: statusCard.cardTs, requestedAt: statusCard.requestedAt, postedAt: statusCard.postedAt,
+        pending: statusCard.postedBody !== statusCard.body, lastError: statusCard.lastError } } : {}),
       ...(elsewhere ? { advisories: [{ code: "qitem_id_reassigned", message: `This row is other work here. ${sender}'s item ${qitemId} ${where}.` }], senderLocalQitemId: elsewhere } : {}),
       ...(ambiguous ? { advisories: [{ code: "sender_item_ambiguous", message: `${sender} has two items under ${qitemId} here (a local create and a relayed one): ${ambiguous.join(" and ")}. This row may be either; read each by its id.` }], senderLocalQitemIds: ambiguous } : {}),
       ...(transfer ? { transfer } : {}),
