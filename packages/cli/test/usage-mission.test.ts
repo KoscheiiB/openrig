@@ -42,18 +42,25 @@ async function run(args: string[], deps: StatusDeps): Promise<{ logs: string[]; 
   return { logs, errors, exitCode };
 }
 
-const group = (calls: number, totalTokens: number, costUsd: number | null, seats: Array<[string, string, number, number]>) => ({
-  calls, totalTokens, costUsd, unpricedCalls: 0, coldRewrites: 1, coldRewriteMeasurableCalls: calls,
+const group = (calls: number, totalTokens: number, costUsd: number | null, seats: Array<[string, string, number, number]>, unpricedCalls = 0) => ({
+  calls, totalTokens, costUsd, unpricedCalls, coldRewrites: 1, coldRewriteMeasurableCalls: calls,
   tokens: { freshInput: 10, cacheWrite: 20, cacheRead: 30, output: 5, inputUnsplit: 0 },
-  bySeat: seats.map(([seat, role, n, tokens]) => ({ seat, role, calls: n, totalTokens: tokens, costUsd: null, coldRewrites: 1, coldRewriteMeasurableCalls: n })),
-  byRole: seats.map(([, role, n, tokens]) => ({ role, calls: n, totalTokens: tokens, costUsd: null, shareOfTokens: tokens / totalTokens, shareOfCost: null })),
+  bySeat: seats.map(([seat, role, n, tokens]) => ({ seat, role, calls: n, totalTokens: tokens, costUsd: null, unpricedCalls: 0, coldRewrites: 1, coldRewriteMeasurableCalls: n })),
+  byRole: seats.map(([, role, n, tokens]) => ({ role, calls: n, totalTokens: tokens, costUsd: null, unpricedCalls: 0, shareOfTokens: tokens / totalTokens, shareOfCost: null })),
 });
+const MIXED = {
+  ...{ since: null },
+  missions: [{ mission: "M2", ...group(3, 90, 0.5, [["impl@r", "implementer", 3, 90]], 2) }],
+  overhead: group(0, 0, null, []),
+  total: group(3, 90, 0.5, [], 2),
+  coverage: { piEntryCalls: 1, usageSampleCalls: 2, inputNotSplitSeats: ["lead@r"], notes: ["Input is not split by cache kind for Claude, Codex and every other non-Pi seat (here: lead@r)."] },
+};
 const PAYLOAD = {
   since: null,
   missions: [{ mission: "M1", ...group(3, 100, 0.6, [["impl@r", "implementer", 2, 60], ["rev@r", "reviewer", 1, 40]]) }],
   overhead: group(1, 10, null, [["lead@r", "lead", 1, 10]]),
   total: group(4, 110, null, []),
-  coverage: { piEntryCalls: 4, usageSampleCalls: 0, notes: ["Attribution is approximate."] },
+  coverage: { piEntryCalls: 4, usageSampleCalls: 0, inputNotSplitSeats: [] as string[], notes: ["Attribution is approximate."] },
 };
 
 describe("rig usage mission", () => {
@@ -70,7 +77,7 @@ describe("rig usage mission", () => {
         res.end(JSON.stringify({ error: 'invalid since "garbage"' }));
         return;
       }
-      res.end(JSON.stringify(PAYLOAD));
+      res.end(JSON.stringify((req.url ?? "").includes("mission=M2") ? MIXED : PAYLOAD));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     port = (server.address() as { port: number }).port;
@@ -106,6 +113,22 @@ describe("rig usage mission", () => {
     expect(out).toContain("fresh input 10 / cache write 20 / cache read 30 / output 5");
     expect(out).toContain("cold rewrites 1/2");
     expect(out).toContain("note: Attribution is approximate.");
+  });
+
+  it("shows a priced partial sum with its unpriced calls, and says the input of other seats is not split", async () => {
+    const { logs } = await run(["mission", "--mission", "M2"], runningDeps(port));
+    const out = logs.join("\n");
+    expect(out).toContain("mission M2  3 calls, 90 tokens, $0.50 priced (+2 unpriced calls)");
+    expect(out).toContain("total  3 calls, 90 tokens, $0.50 priced (+2 unpriced calls)");
+    expect(out).toContain("note: Input is not split by cache kind for Claude, Codex and every other non-Pi seat");
+  });
+
+  it("rejects a --since with no unit before any request", async () => {
+    seen.length = 0;
+    const { errors, exitCode } = await run(["mission", "--since", "2026"], runningDeps(port));
+    expect(errors.join("\n")).toContain('invalid --since "2026"');
+    expect(exitCode).toBe(1);
+    expect(seen).toEqual([]);
   });
 
   it("reports a route error and sets the exit code", async () => {

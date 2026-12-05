@@ -9,6 +9,9 @@ import { getDaemonStatus, getDaemonUrl, daemonStatusGuard } from "../daemon-life
 import { realDeps } from "./daemon.js";
 import type { StatusDeps } from "./status.js";
 
+/** A number with no unit (`2026`, `1.5`): a span needs one and an instant is not one. */
+export const isBareNumber = (raw: string): boolean => /^\d+(?:\.\d+)?$/.test(raw.trim());
+
 /** Parse a human duration (`90m`, `1h`, `2d`, bare hours `1.5`) into hours.
  *  Returns null on anything unparseable — the caller renders the teaching error. */
 export function parseWindowToHours(raw: string): number | null {
@@ -52,8 +55,8 @@ interface MissionGroup {
   unpricedCalls: number;
   coldRewrites: number;
   coldRewriteMeasurableCalls: number;
-  bySeat: Array<{ seat: string; role: string; calls: number; totalTokens: number; costUsd: number | null; coldRewrites: number; coldRewriteMeasurableCalls: number }>;
-  byRole: Array<{ role: string; calls: number; totalTokens: number; costUsd: number | null; shareOfTokens: number | null; shareOfCost: number | null }>;
+  bySeat: Array<{ seat: string; role: string; calls: number; totalTokens: number; costUsd: number | null; unpricedCalls: number; coldRewrites: number; coldRewriteMeasurableCalls: number }>;
+  byRole: Array<{ role: string; calls: number; totalTokens: number; costUsd: number | null; unpricedCalls: number; shareOfTokens: number | null; shareOfCost: number | null }>;
 }
 
 interface MissionPayload {
@@ -61,7 +64,7 @@ interface MissionPayload {
   missions: Array<{ mission: string } & MissionGroup>;
   overhead: MissionGroup;
   total: MissionGroup;
-  coverage: { piEntryCalls: number; usageSampleCalls: number; notes: string[] };
+  coverage: { piEntryCalls: number; usageSampleCalls: number; inputNotSplitSeats: string[]; notes: string[] };
 }
 
 const tok = (t: unknown): string => {
@@ -132,8 +135,9 @@ export function costLine(seat: CostPayload["seats"][number]): string {
 }
 
 const pct = (share: number | null): string => (share === null ? "n/a" : `${(share * 100).toFixed(0)}%`);
-const costText = (g: { costUsd: number | null; unpricedCalls?: number }): string =>
-  g.costUsd === null ? "cost unknown" : `${formatUsd(g.costUsd)}${g.unpricedCalls ? ` (+${g.unpricedCalls} unpriced)` : ""}`;
+/** The priced part of the cost, with the calls that carried no price named: a partial sum is never shown as the whole. */
+const costText = (g: { costUsd: number | null; unpricedCalls: number }): string =>
+  g.costUsd === null ? "cost unknown" : g.unpricedCalls ? `${formatUsd(g.costUsd)} priced (+${g.unpricedCalls} unpriced calls)` : formatUsd(g.costUsd);
 
 function missionKindsText(t: MissionTokens): string {
   const parts = [`fresh input ${t.freshInput}`, `cache write ${t.cacheWrite}`, `cache read ${t.cacheRead}`, `output ${t.output}`];
@@ -141,13 +145,15 @@ function missionKindsText(t: MissionTokens): string {
   return parts.join(" / ");
 }
 
-export function missionGroupLines(title: string, g: MissionGroup): string[] {
-  const lines = [`${title}  ${g.calls} calls, ${g.totalTokens} tokens, ${costText(g)}`, `  tokens: ${missionKindsText(g.tokens)}`];
+const missionHeadLine = (title: string, g: MissionGroup): string => `${title}  ${g.calls} calls, ${g.totalTokens} tokens, ${costText(g)}`;
+
+function missionGroupLines(title: string, g: MissionGroup): string[] {
+  const lines = [missionHeadLine(title, g), `  tokens: ${missionKindsText(g.tokens)}`];
   for (const s of g.bySeat) {
     const cold = s.coldRewriteMeasurableCalls > 0 ? `, cold rewrites ${s.coldRewrites}/${s.coldRewriteMeasurableCalls}` : "";
     lines.push(`  seat ${s.seat} (${s.role})  ${s.calls} calls, ${s.totalTokens} tokens, ${costText(s)}${cold}`);
   }
-  for (const r of g.byRole) lines.push(`  role ${r.role}  ${r.calls} calls, ${r.totalTokens} tokens (${pct(r.shareOfTokens)}), cost share ${pct(r.shareOfCost)}`);
+  for (const r of g.byRole) lines.push(`  role ${r.role}  ${r.calls} calls, ${r.totalTokens} tokens (${pct(r.shareOfTokens)}), ${costText(r)}, cost share ${pct(r.shareOfCost)}`);
   return lines;
 }
 
@@ -314,9 +320,16 @@ recorded while the switches were on stay visible.`)
 Each model call is charged to the mission of the last queue row its seat sent or received before the call;
 calls with no such row, or after a row with no mission tag, are overhead. The join is approximate for seats
 that work several missions at once. Pi seats give one call per persisted entry with all four token kinds
-and a cold-rewrite count (calls that wrote most of their context to the cache). Other seats give the change
-between successive cumulative readings: input is not split by cache kind and no cold-rewrite count exists.`)
+and a cold-rewrite count (calls that wrote most of their context to the cache after an earlier call). Other
+seats (Claude, Codex) give the change between successive cumulative readings: their input is NOT split by cache
+kind (it shows as "input (not split)") and they have no cold-rewrite count. A cost covers only the calls that
+carry a price; the others are counted as unpriced.`)
     .action(async (opts: { since?: string; mission?: string; json?: boolean }) => {
+      if (opts.since !== undefined && isBareNumber(opts.since)) {
+        console.error(`invalid --since "${opts.since}": add a unit (90m, 2h, 1d) or give an ISO date or time`);
+        process.exitCode = 1;
+        return;
+      }
       const hours = opts.since !== undefined ? parseWindowToHours(opts.since) : null;
       const sinceIso = opts.since === undefined ? undefined : hours !== null ? new Date(Date.now() - hours * 3_600_000).toISOString() : opts.since;
       const deps = getDeps();
@@ -338,7 +351,7 @@ between successive cumulative readings: input is not split by cache kind and no 
       }
       for (const m of body.missions) console.log(missionGroupLines(`mission ${m.mission}`, m).join("\n"));
       if (body.overhead.calls > 0) console.log(missionGroupLines("overhead", body.overhead).join("\n"));
-      console.log(missionGroupLines("total", body.total)[0]);
+      console.log(missionHeadLine("total", body.total));
       for (const note of body.coverage.notes) console.log(`note: ${note}`);
     });
 

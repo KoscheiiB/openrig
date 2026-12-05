@@ -101,7 +101,7 @@ export function deriveRole(db: Database.Database | undefined, nodeId: string | n
   } catch { return unknown("startup record unavailable or malformed"); }
 }
 
-const MISSION_TAG = "mission:";
+export const MISSION_TAG = "mission:";
 const SLICE_TAG = "slice:";
 const PROJECT_TAG = "project:";
 

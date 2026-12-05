@@ -6,7 +6,7 @@ import { createDb } from "../src/db/connection.js";
 import { migrate } from "../src/db/migrate.js";
 import { ALL_MIGRATIONS } from "../src/db/all-migrations.js";
 import { UsageSamplesStore } from "../src/domain/usage-samples-store.js";
-import { attributeMissionUsage, computeMissionUsage, isColdRewrite, missionOfTags } from "../src/domain/mission-usage.js";
+import { attributeMissionUsage, coldRewriteOf, computeMissionUsage, missionOfTags } from "../src/domain/mission-usage.js";
 import { telemetryRoutes } from "../src/routes/telemetry.js";
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 1, 10, minute, 0)).toISOString();
@@ -59,7 +59,7 @@ describe("computeMissionUsage", () => {
     const report = computeMissionUsage(seed(), {});
     expect(report.overhead.calls).toBe(2);
     expect(report.overhead.unpricedCalls).toBe(1);
-    expect(report.overhead.costUsd).toBeNull();
+    expect(report.overhead.costUsd).toBeCloseTo(0.01);
     expect(report.total.calls).toBe(report.missions[0]!.calls + report.overhead.calls);
     expect(report.total.totalTokens).toBe(report.missions[0]!.totalTokens + report.overhead.totalTokens);
   });
@@ -79,7 +79,14 @@ describe("computeMissionUsage", () => {
     expect(m1.coldRewrites).toBe(1);
     expect(m1.coldRewriteMeasurableCalls).toBe(3);
     expect(m1.bySeat.find((s) => s.seat === "impl@r")!.coldRewrites).toBe(1);
-    expect(isColdRewrite({ freshInput: 1, cacheWrite: 0, cacheRead: 0, output: 9, inputUnsplit: 0 })).toBe(false);
+    expect(coldRewriteOf({ freshInput: 1, cacheWrite: 0, cacheRead: 0, output: 9, inputUnsplit: 0 }, true)).toBeNull();
+  });
+
+  it("calls a session's first call cold only when an earlier call could have left a cache to expire", () => {
+    const heavy = { freshInput: 10, cacheWrite: 900, cacheRead: 0, output: 5, inputUnsplit: 0 };
+    expect(coldRewriteOf(heavy, false)).toBe(false);
+    expect(coldRewriteOf(heavy, true)).toBe(true);
+    expect(coldRewriteOf({ ...heavy, cacheWrite: 10, cacheRead: 900 }, true)).toBe(false);
   });
 
   it("honours --since and --mission", () => {
@@ -115,32 +122,108 @@ describe("computeMissionUsage", () => {
     sample(14, 200, 10, 0.2);
     const report = computeMissionUsage(db, {});
     const lead = report.missions[0]!.bySeat.find((s) => s.seat === "lead@r")!;
-    expect(lead).toMatchObject({ role: "lead", calls: 3, totalTokens: 1100 + 560 + 210 });
-    expect(lead.costUsd).toBeCloseTo(1.7);
+    expect(lead).toMatchObject({ role: "lead", calls: 2, totalTokens: 560 + 210 });
+    expect(lead.costUsd).toBeCloseTo(0.7);
     expect(lead.coldRewriteMeasurableCalls).toBe(0);
-    expect(report.missions[0]!.tokens.inputUnsplit).toBe(1700);
-    expect(report.coverage.usageSampleCalls).toBe(3);
+    expect(report.missions[0]!.tokens.inputUnsplit).toBe(700);
+    expect(report.coverage.usageSampleCalls).toBe(2);
+    expect(report.coverage.inputNotSplitSeats).toEqual(["lead@r"]);
     expect(report.coverage.notes.join(" ")).toContain("not split");
   });
 
-  it("does not count a Pi seat's context samples a second time", () => {
+  it("does not charge a counter's first reading, however large it is", () => {
     const db = seed();
-    new UsageSamplesStore(db).appendContextSample(
-      { nodeId: "n-impl", seatSession: "impl@r", source: "pi", sampledAt: at(12), totalInputTokens: 5000, totalOutputTokens: 50, usedPercentage: null },
+    const store = new UsageSamplesStore(db);
+    store.appendContextSample(
+      { nodeId: "n-lead", seatSession: "lead@r", source: "claude_statusline_json", sampledAt: at(12), totalInputTokens: 9_000_000, totalOutputTokens: 400_000, usedPercentage: 1, nativeSessionId: "ns" },
       at(12),
     );
-    expect(computeMissionUsage(db, {}).total.calls).toBe(5);
+    const report = computeMissionUsage(db, {});
+    expect(report.coverage.usageSampleCalls).toBe(0);
+    expect(report.total.totalTokens).toBe(computeMissionUsage(seed(), {}).total.totalTokens);
   });
 
-  it("works on a database with none of the optional tables", () => {
+  it("does not count a Pi seat's own context samples a second time, but counts the same seat's other runtimes", () => {
+    const db = seed();
+    const store = new UsageSamplesStore(db);
+    const sample = (source: string, minute: number, input: number) => store.appendContextSample(
+      { nodeId: "n-impl", seatSession: "impl@r", source, sampledAt: at(minute), totalInputTokens: input, totalOutputTokens: 50, usedPercentage: null, nativeSessionId: source },
+      at(minute),
+    );
+    sample("pi_usage_entries", 12, 5000);
+    sample("pi_usage_entries", 13, 6000);
+    expect(computeMissionUsage(db, {}).total.calls).toBe(5);
+    sample("claude_statusline_json", 14, 100);
+    sample("claude_statusline_json", 15, 400);
+    const after = computeMissionUsage(db, {});
+    expect(after.total.calls).toBe(6);
+    expect(after.coverage.inputNotSplitSeats).toEqual(["impl@r"]);
+  });
+
+  it("charges a priced partial sum, names the unpriced calls and keeps the role shares", () => {
+    const m1 = computeMissionUsage(seed(), { sinceIso: at(0) }).missions[0]!;
+    const db = seed();
+    db.prepare(
+      `INSERT INTO pi_usage_entries (pi_session_id, entry_id, entry_timestamp, kind, input_tokens, output_tokens, cache_read_tokens,
+         cache_write_tokens, cost_total, origin, seat_session, node_id, recorded_at)
+       VALUES ('ps', 'e5', ?, 'assistant', 5, 5, 0, 0, NULL, 'own', 'impl@r', 'n-impl', ?)`,
+    ).run(at(25), at(25));
+    const mixed = computeMissionUsage(db, {}).missions[0]!;
+    expect(mixed.unpricedCalls).toBe(1);
+    expect(mixed.costUsd).toBeCloseTo(m1.costUsd!);
+    const impl = mixed.byRole.find((r) => r.role === "implementer")!;
+    expect(impl.costUsd).toBeCloseTo(0.3);
+    expect(impl.unpricedCalls).toBe(1);
+    expect(mixed.byRole.map((r) => r.shareOfCost)).toEqual([expect.closeTo(0.5), expect.closeTo(0.5)]);
+  });
+
+  it("charges a cost once when a reading in between reports none", () => {
+    const db = seed();
+    const store = new UsageSamplesStore(db);
+    const sample = (minute: number, cost?: number) => store.appendContextSample(
+      { nodeId: "n-lead", seatSession: "lead@r", source: "claude_statusline_json", sampledAt: at(minute), totalInputTokens: minute * 100, totalOutputTokens: minute,
+        usedPercentage: 1, nativeSessionId: "ns", ...(cost === undefined ? {} : { clientCostEstimateUsd: cost }) },
+      at(minute),
+    );
+    sample(12, 1);
+    sample(13);
+    sample(14, 1.5);
+    const lead = computeMissionUsage(db, {}).missions[0]!.bySeat.find((s) => s.seat === "lead@r")!;
+    expect(lead.costUsd).toBeCloseTo(0.5);
+    expect(lead.unpricedCalls).toBe(1);
+  });
+
+  it("joins a call recorded under the physical session name to rows addressed by the derived name", () => {
+    const db = seed();
+    db.prepare("UPDATE sessions SET session_name = 'impl-physical-1' WHERE node_id = 'n-impl'").run();
+    db.prepare(
+      `INSERT INTO pi_usage_entries (pi_session_id, entry_id, entry_timestamp, kind, input_tokens, output_tokens, cache_read_tokens,
+         cache_write_tokens, cost_total, origin, seat_session, node_id, recorded_at)
+       VALUES ('ps', 'p1', ?, 'assistant', 7, 3, 0, 0, 0.4, 'own', 'impl-physical-1', 'n-impl', ?)`,
+    ).run(at(23), at(23));
+    const m1 = computeMissionUsage(db, {}).missions[0]!;
+    expect(m1.calls).toBe(4);
+    expect(m1.bySeat.find((s) => s.seat === "impl-physical-1")!.role).toBe("implementer");
+  });
+
+  it("joins a seat that is down through its composed name", () => {
+    const db = seed();
+    db.prepare("DELETE FROM sessions WHERE node_id = 'n-impl'").run();
+    const m1 = computeMissionUsage(db, {}).missions[0]!;
+    expect(m1.bySeat.map((s) => s.seat)).toContain("impl@r");
+    expect(m1.calls).toBe(3);
+  });
+
+  it("works on a migrated database with no usage at all", () => {
     const db = createDb();
+    migrate(db, ALL_MIGRATIONS);
     expect(computeMissionUsage(db, {}).total.calls).toBe(0);
   });
 });
 
 describe("attributeMissionUsage", () => {
   const tokens = { freshInput: 1, cacheWrite: 0, cacheRead: 0, output: 1, inputUnsplit: 0 };
-  const call = (seat: string, atMs: number) => ({ seat, atMs, source: "pi_entry" as const, tokens, costUsd: 1, coldRewrite: false, role: "r" });
+  const call = (seat: string, atMs: number) => ({ seat, key: seat, atMs, tokens, costUsd: 1, coldRewrite: false, role: "r" });
 
   it("charges a call at a row's instant to that row, and a later untagged row ends the mission", () => {
     const custody = [{ seat: "a", atMs: 10, mission: "M" }, { seat: "a", atMs: 20, mission: null }];
@@ -152,6 +235,7 @@ describe("attributeMissionUsage", () => {
   it("reads the mission out of a tag list", () => {
     expect(missionOfTags('["x","mission:abc"]')).toBe("abc");
     expect(missionOfTags('["mission:"]')).toBeNull();
+    expect(missionOfTags('["mission: abc "]')).toBe("abc");
     expect(missionOfTags("not json")).toBeNull();
     expect(missionOfTags(null)).toBeNull();
   });
