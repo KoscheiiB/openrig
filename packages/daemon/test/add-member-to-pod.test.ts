@@ -339,6 +339,39 @@ describe("a fork's launch additions through add-member (OPR.0.7.0.9)", () => {
     expect(snapshot()).toEqual(before);
   });
 
+  it("a seat added to a running rig gets the rig's shared guidance, its pod's guidance and its start-up limit (#62, #26)", async () => {
+    const { app, rig } = await claudeRig();
+    mkdirSync(join(home, "layers", "g"), { recursive: true });
+    writeFileSync(join(home, "layers", "g", "shared.md"), "Shared rules.\n");
+    writeFileSync(join(home, "layers", "g", "pod.md"), "Pod rules.\n");
+    app.rigRepo.setRigStartupLayers(rig.id, { root: join(home, "layers"), sharedGuidanceFile: "g/shared.md", podGuidanceFiles: { infra: "g/pod.md" }, startupContextLimitBytes: 4096 });
+    const result = await app.podInstantiator.addMemberToPod(rig.id, "infra", claude("late"), home);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    const paths = seatSkillPaths({ rigId: rig.id, logicalId: "infra.late", runtime: "claude-code" });
+    expect(readFileSync(seatLaunchAdditions(paths)!.appendSystemPromptFile!, "utf8")).toBe("Shared rules.\n\nPod rules.\n");
+    const node = app.rigRepo.getRig(rig.id)!.nodes.find((n) => n.logicalId === "infra.late")!;
+    expect(app.rigRepo.getNodeLaunchRecipe(node.id)?.rigSpec.startupContextLimitBytes).toBe(4096);
+  });
+
+  it("a pod added by expansion gets the rig's shared guidance (#62)", async () => {
+    const { app, rig } = await claudeRig();
+    mkdirSync(join(home, "layers", "g"), { recursive: true });
+    writeFileSync(join(home, "layers", "g", "shared.md"), "Shared rules.\n");
+    app.rigRepo.setRigStartupLayers(rig.id, { root: join(home, "layers"), sharedGuidanceFile: "g/shared.md" });
+    const pod = { id: "extra", label: "Extra", members: [{ id: "one", runtime: "claude-code", agentRef: "local:agent", profile: "default", cwd: home }], edges: [] };
+    const expanded = await app.rigExpansionService.expand({ rigId: rig.id, pod, rigRoot: home } as never);
+    expect(expanded.ok, JSON.stringify(expanded)).toBe(true);
+    const paths = seatSkillPaths({ rigId: rig.id, logicalId: "extra.one", runtime: "claude-code" });
+    expect(readFileSync(seatLaunchAdditions(paths)!.appendSystemPromptFile!, "utf8")).toBe("Shared rules.\n");
+  });
+
+  it("a seat added to a rig with no recorded guidance is started as before", async () => {
+    const { app, rig } = await claudeRig();
+    const result = await app.podInstantiator.addMemberToPod(rig.id, "infra", claude("late"), home);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(seatLaunchAdditions(seatSkillPaths({ rigId: rig.id, logicalId: "infra.late", runtime: "claude-code" }))).toBeUndefined();
+  });
+
   it("a source record that isn't launch additions is named and not carried, and the fork still launches", async () => {
     const { app, rig, launchHarness } = await claudeRig();
     mkdirSync(sourceSeat().root, { recursive: true });

@@ -598,6 +598,7 @@ export class PodRigInstantiator {
     }
 
     const rigSpec = PodRigSpecSchema.normalize(raw as Record<string, unknown>);
+    if (opts?.targetRigId) this.inheritRigGuidance(rigSpec, opts.targetRigId);
     const preflight = await rigPreflight({
       rigSpecYaml,
       rigRoot,
@@ -653,6 +654,7 @@ export class PodRigInstantiator {
     }
 
     const rigSpec = PodRigSpecSchema.normalize(raw as Record<string, unknown>);
+    if (opts?.targetRigId) this.inheritRigGuidance(rigSpec, opts.targetRigId);
     const preflight = await preflightValidatedSpec(rigSpec, {
       rigRoot,
       cwdOverride: opts?.cwdOverride,
@@ -1111,6 +1113,7 @@ export class PodRigInstantiator {
     cwdOverride?: string,
     launchOpts?: { keepRecordedAdditions?: boolean; authoredKeepAlive?: boolean; onSessionRegistered?: (sessionId: string) => void },
   ): Promise<LaunchMaterializedOutcome> {
+    this.inheritRigGuidance(rigSpec, targetRigId);
     const launchOrder = this.computePodLaunchOrder(rigSpec);
     const podWarnings: string[] = [];
     const nodeResults: LaunchMaterializedNodeResult[] = [];
@@ -1253,6 +1256,7 @@ export class PodRigInstantiator {
       return { ok: false, code: "validation_failed", errors: validation.errors };
     }
     const rigSpec = PodRigSpecSchema.normalize(rawSpec);
+    this.inheritRigGuidance(rigSpec, rigId);
     const member = rigSpec.pods[0]!.members[0]!;
     const qualifiedId = `${podNamespace}.${member.id}`;
 
@@ -2626,8 +2630,12 @@ export class PodRigInstantiator {
     const hasPodFiles = Object.keys(podStartupFiles).length > 0;
     const hasMemberStartupFiles = rigSpec.pods.some(pod => pod.members.some(member => (member.startup?.files.length ?? 0) > 0));
     const hasPodActions = Object.keys(podStartupActions).length > 0;
+    const podGuidanceFiles: Record<string, string> = Object.create(null);
+    for (const pod of rigSpec.pods) if (pod.guidanceFile) podGuidanceFiles[pod.id] = pod.guidanceFile;
+    const hasPodGuidance = Object.keys(podGuidanceFiles).length > 0;
     if (rigSpec.defaultOnboardingPack === undefined && !rigSpec.cultureFile && !rigSpec.startup
-      && !hasPodFiles && !hasPodActions && !hasMemberStartupFiles) return;
+      && !hasPodFiles && !hasPodActions && !hasMemberStartupFiles
+      && !rigSpec.sharedGuidanceFile && !hasPodGuidance && rigSpec.startupContextLimitBytes === undefined) return;
     this.deps.rigRepo.setRigStartupLayers(rigId, {
       root: nodePath.resolve(rigRoot),
       cultureFile: rigSpec.cultureFile,
@@ -2635,7 +2643,24 @@ export class PodRigInstantiator {
       defaultOnboardingPack: rigSpec.defaultOnboardingPack,
       ...(hasPodFiles ? { podStartupFiles } : {}),
       ...(hasPodActions ? { podStartupActions } : {}),
+      ...(rigSpec.sharedGuidanceFile ? { sharedGuidanceFile: rigSpec.sharedGuidanceFile } : {}),
+      ...(hasPodGuidance ? { podGuidanceFiles } : {}),
+      ...(rigSpec.startupContextLimitBytes !== undefined ? { startupContextLimitBytes: rigSpec.startupContextLimitBytes } : {}),
     });
+  }
+
+  /** A seat added to a running rig is guided and checked as an original seat is: the rig's shared guidance file, its pod's
+   *  guidance file and the rig's start-up limit, as recorded when the rig was created, fill in what the added spec leaves
+   *  out. They are set as absolute paths against the recorded root, so the added spec's own root does not decide them. */
+  private inheritRigGuidance(rigSpec: PodRigSpec, rigId: string): void {
+    const layers = this.deps.rigRepo.getRigStartupLayers(rigId);
+    if (!layers) return;
+    if (!rigSpec.sharedGuidanceFile && layers.sharedGuidanceFile) rigSpec.sharedGuidanceFile = nodePath.resolve(layers.root, layers.sharedGuidanceFile);
+    if (rigSpec.startupContextLimitBytes === undefined && layers.startupContextLimitBytes !== undefined) rigSpec.startupContextLimitBytes = layers.startupContextLimitBytes;
+    for (const pod of rigSpec.pods) {
+      const guidance = layers.podGuidanceFiles?.[pod.id];
+      if (!pod.guidanceFile && guidance) pod.guidanceFile = nodePath.resolve(layers.root, guidance);
+    }
   }
 
   /** Whether a runtime reads startup files at all. A terminal seat's adapter delivers nothing, and a community harness
