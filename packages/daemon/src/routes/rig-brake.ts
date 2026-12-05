@@ -47,5 +47,5 @@ rigBrakeRoutes.post("/off", (c) => {
   if (ended) queueMicrotask(() => {
     void queue.releaseBrakeWakes(rigId).catch((error) => console.error("Rig brake off wake pass:", error));
   });
-  return c.json({ ...status(queue, rigId), ended: ended !== null, releaseScheduled: ended !== null });
+  return c.json({ ...status(queue, rigId), ended: ended !== null });
 });

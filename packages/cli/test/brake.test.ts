@@ -61,8 +61,8 @@ describe("rig brake", () => {
         const url = req.url ?? "";
         if (url.startsWith("/api/rigs/summary")) return void res.end(JSON.stringify([{ id: "rig-1", name: "alpha", archivedAt: null }]));
         if (url.startsWith("/api/rigs/missing/")) { res.statusCode = 404; return void res.end(JSON.stringify({ error: "rig_not_found" })); }
-        if (url.endsWith("/brake/off")) return void res.end(JSON.stringify({ rigId: "rig-1", active: false, brake: null, history: [ended], ended: true, releaseScheduled: true }));
-        if (req.method === "POST") return void res.end(JSON.stringify({ rigId: "rig-1", active: true, brake: held, history: [held], fresh: true }));
+        if (url.endsWith("/brake/off")) return void res.end(JSON.stringify({ rigId: "rig-1", active: false, brake: null, history: [ended], ended: true }));
+        if (req.method === "POST") return void res.end(JSON.stringify({ rigId: "rig-1", active: true, brake: held, history: [held], fresh: !body.includes("already-on") }));
         res.end(JSON.stringify({ rigId: "rig-1", active: true, brake: held, history: [held, ended] }));
       });
     });
@@ -83,6 +83,11 @@ describe("rig brake", () => {
     expect(Date.parse(sent.until)).toBeGreaterThanOrEqual(before + 2 * 3_600_000 - 1000);
     expect(logs.join("\n")).toContain("Brake on for rig alpha: allowance low");
     expect(logs.join("\n")).toContain("rig brake off alpha");
+  });
+
+  it("says the reason only was updated when the brake was already on", async () => {
+    const { logs } = await run(["on", "alpha", "--reason", "already-on"], runningDeps(port));
+    expect(logs.join("\n")).toContain("Brake already on; reason updated");
   });
 
   it("on without --until sends none", async () => {
@@ -114,7 +119,7 @@ describe("rig brake", () => {
 
   it("--json is the route payload verbatim", async () => {
     const { logs } = await run(["off", "alpha", "--json"], runningDeps(port));
-    expect(JSON.parse(logs.join("\n"))).toMatchObject({ ended: true, releaseScheduled: true });
+    expect(JSON.parse(logs.join("\n"))).toMatchObject({ ended: true });
   });
 
   it("reports an unknown rig", async () => {
@@ -129,6 +134,8 @@ describe("resolveUntil", () => {
     expect(resolveUntil("90m", Date.parse("2026-12-01T10:00:00Z"))).toBe("2026-12-01T11:30:00.000Z");
     expect(resolveUntil("2026-12-02T08:00:00Z")).toBe("2026-12-02T08:00:00.000Z");
     expect(resolveUntil("tomorrow-ish")).toBeNull();
+    expect(resolveUntil("2026")).toBeNull();
+    expect(resolveUntil("1.5")).toBeNull();
   });
 });
 

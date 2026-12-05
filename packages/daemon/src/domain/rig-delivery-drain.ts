@@ -18,7 +18,8 @@ export interface RigDeliveryDrain {
 const columns = `rig_id AS rigId, drain_id AS drainId, owner, started_at AS startedAt,
   review_at AS reviewAt, review_job_id AS reviewJobId, ended_at AS endedAt`;
 
-/** Only the maintenance control is new state. Retained work stays in its existing stores. */
+/** Only the maintenance control is new state. Retained work stays in its existing stores. The rig brake's hold is read
+ *  through the same checks, so one answer covers both. */
 export class RigDeliveryDrainStore {
   private readonly available: boolean;
   /** A rig brake holds its agent seats' automatic deliveries through the same checks as a drain. */
@@ -69,7 +70,7 @@ export class RigDeliveryDrainStore {
     const terminal = this.terminalHold;
     return !!terminal && this.admissionRead(() => terminal.active() && terminal.hold(session));
   }
-  /** Any hold in force, a maintenance drain or an unreachable terminal server: the cheap check before a per-row one. */
+  /** Any hold in force, a maintenance drain, a rig brake or an unreachable terminal server: the cheap check before a per-row one. */
   anyHeld(): boolean {
     const terminal = this.terminalHold;
     return (!!terminal && this.admissionRead(() => terminal.active())) || this.hasActive() || this.admissionRead(() => this.brakes.hasActive());
@@ -79,8 +80,8 @@ export class RigDeliveryDrainStore {
     if (this.heldByTerminalServer(session)) return true;
     return this.drainHolds(session, jobId);
   }
-  /** Only the maintenance drain's hold. For a path that reaches the seat without its terminal (the hook bridge's poll),
-   *  which an unreachable tmux server doesn't stop. */
+  /** The maintenance drain's and the rig brake's hold, not an unreachable terminal server's. For a path that reaches the
+   *  seat without its terminal (the hook bridge's poll), which an unreachable tmux server doesn't stop. */
   drainHolds(session: string, jobId?: string): boolean {
     return this.admissionRead(() => {
       if (this.brakes.holds(session)) return true;

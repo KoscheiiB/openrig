@@ -11,6 +11,8 @@ import { EventBus } from "../src/domain/event-bus.js";
 import { OutboxHandler, WAKE_INTENT_PREFIX } from "../src/domain/outbox-handler.js";
 import { RigBrakeStore } from "../src/domain/rig-brake.js";
 import { RigDeliveryDrainStore } from "../src/domain/rig-delivery-drain.js";
+import { RigRepository } from "../src/domain/rig-repository.js";
+import { runStuckSweep, createStuckSweepStatus, findingDedupTag } from "../src/domain/queue-stuck-sweep.js";
 
 const jsonPost = (body: unknown) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
@@ -83,6 +85,55 @@ describe("RigBrakeStore", () => {
     expect(store.holds("nobody@alpha")).toBe(false);
   });
 
+  it("keeps the end time when the reason is changed without one, and replaces it when one is given", () => {
+    const db = freshDb();
+    const store = new RigBrakeStore(db, () => new Date("2026-12-01T10:00:00Z"));
+    addRig(db, "r1", "alpha", [["worker", "claude-code"]]);
+    store.on("r1", { reason: "nap", untilAt: "2026-12-01T12:00:00.000Z" });
+    expect(store.on("r1", { reason: "longer nap", untilAt: null }).brake).toMatchObject({ reason: "longer nap", untilAt: "2026-12-01T12:00:00.000Z" });
+    expect(store.on("r1", { reason: "longer nap", untilAt: "2026-12-01T13:00:00.000Z" }).brake.untilAt).toBe("2026-12-01T13:00:00.000Z");
+  });
+
+  it("leaves another rig's due brake to the expiry sweep, which wakes its seats", () => {
+    const db = freshDb();
+    let nowMs = Date.parse("2026-12-01T10:00:00Z");
+    const store = new RigBrakeStore(db, () => new Date(nowMs));
+    addRig(db, "r1", "alpha", [["worker", "claude-code"]]);
+    addRig(db, "r2", "beta", [["worker", "claude-code"]]);
+    store.on("r1", { reason: "a", untilAt: "2026-12-01T10:10:00.000Z" });
+    store.on("r2", { reason: "b", untilAt: "2026-12-01T10:10:00.000Z" });
+    nowMs = Date.parse("2026-12-01T10:20:00Z");
+    store.on("r1", { reason: "a again", untilAt: null });
+    expect(store.expireDue().map((b) => b.rigId)).toEqual(["r2"]);
+    expect(store.history("r1").map((b) => [b.reason, b.endedBy])).toEqual([["a again", null], ["a", "expired"]]);
+  });
+
+  it("reads a brake past its until time as ended there before the sweep has recorded it", () => {
+    const db = freshDb();
+    let nowMs = Date.parse("2026-12-01T10:00:00Z");
+    const store = new RigBrakeStore(db, () => new Date(nowMs));
+    addRig(db, "r1", "alpha", [["worker", "claude-code"]]);
+    store.on("r1", { reason: "nap", untilAt: "2026-12-01T10:30:00.000Z" });
+    nowMs = Date.parse("2026-12-01T10:40:00Z");
+    expect(store.history("r1")[0]).toMatchObject({ endedBy: "expired", endedAt: "2026-12-01T10:30:00.000Z" });
+  });
+
+  it("holds a seat that is down, found by its composed name, and reads no brake once the database is closed", () => {
+    const db = freshDb();
+    const store = new RigBrakeStore(db);
+    const rigs = new RigRepository(db);
+    const rig = rigs.createRig("alpha");
+    rigs.addNode(rig.id, "pod.worker", { runtime: "claude-code" });
+    store.on(rig.id, { reason: "hold", untilAt: null });
+    expect(store.holds("pod-worker@alpha")).toBe(true);
+    expect(store.forSeat("pod-worker@alpha")).toMatchObject({ reason: "hold" });
+    db.close();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(store.forSeat("pod-worker@alpha")).toBeNull();
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
   it("is part of the delivery hold the queue, sweeps, watchdog and hook bridge already read", () => {
     const db = freshDb();
     const drains = new RigDeliveryDrainStore(db);
@@ -131,12 +182,12 @@ describe("rig brake over the queue", () => {
         expect(outbox.getById(WAKE_INTENT_PREFIX + row.qitemId)?.deliveryState).toBe("pending");
       }
       const off = await app.request("/api/rigs/r1/brake/off", jsonPost({}));
-      expect(await off.json()).toMatchObject({ active: false, ended: true, releaseScheduled: true });
+      expect(await off.json()).toMatchObject({ active: false, ended: true });
       await vi.waitFor(() => expect(sends.map((s) => s.session).sort()).toEqual(["checker@alpha", "worker@alpha"]));
       await settle();
       expect(sends).toHaveLength(2);
       const offAgain = await app.request("/api/rigs/r1/brake/off", jsonPost({}));
-      expect(await offAgain.json()).toMatchObject({ ended: false, releaseScheduled: false });
+      expect(await offAgain.json()).toMatchObject({ ended: false });
       await settle();
       expect(sends).toHaveLength(2);
     } finally { db.close(); }
@@ -168,13 +219,43 @@ describe("rig brake over the queue", () => {
       await settle();
       expect(sends).toEqual([]);
       vi.setSystemTime(new Date("2026-12-01T10:30:01Z"));
-      const expired = queue.deliveryDrains.brakes.expireDue();
-      expect(expired.map((b) => b.rigId)).toEqual(["r1"]);
-      await queue.releaseBrakeWakes("r1");
+      await queue.releaseExpiredBrakes();
       expect(sends.map((s) => s.session)).toEqual(["worker@alpha"]);
-      expect(queue.deliveryDrains.brakes.expireDue()).toEqual([]);
-      await queue.releaseBrakeWakes("r1");
+      await queue.releaseExpiredBrakes();
       expect(sends).toHaveLength(1);
+    } finally { db.close(); }
+  });
+
+  it("wakes a seat whose wake notice was delivered before the brake, once, when the brake is lifted", async () => {
+    const { db, queue, app, sends } = setup();
+    try {
+      await queue.create({ sourceSession: "lead@gamma", destinationSession: "worker@alpha", body: "before" });
+      await vi.waitFor(() => expect(sends).toHaveLength(1));
+      await app.request("/api/rigs/r1/brake", jsonPost({ reason: "hold" }));
+      await queue.create({ sourceSession: "lead@gamma", destinationSession: "checker@alpha", body: "during" });
+      await settle();
+      expect(sends).toHaveLength(1);
+      await app.request("/api/rigs/r1/brake/off", jsonPost({}));
+      await vi.waitFor(() => expect(sends.map((s) => s.session).sort()).toEqual(["checker@alpha", "worker@alpha", "worker@alpha"]));
+      await settle();
+      expect(sends).toHaveLength(3);
+    } finally { db.close(); }
+  });
+
+  it("does nothing when the expiry sweep runs after the database is closed", async () => {
+    const { db, queue } = setup();
+    db.close();
+    await expect(queue.releaseExpiredBrakes()).resolves.toBeUndefined();
+  });
+
+  it("marks the rig under a brake in rig ps, and no other", async () => {
+    const { db, app } = setup();
+    try {
+      addRig(db, "r2", "beta", [["worker", "claude-code"]]);
+      await app.request("/api/rigs/r1/brake", jsonPost({ reason: "allowance low", until: "2099-01-01T00:00:00Z" }));
+      const ps = await (await app.request("/api/ps")).json() as Array<{ rigId: string; brake?: { reason: string; untilAt: string | null } }>;
+      expect(ps.find((e) => e.rigId === "r1")!.brake).toMatchObject({ reason: "allowance low", untilAt: "2099-01-01T00:00:00.000Z" });
+      expect(ps.find((e) => e.rigId === "r2")!.brake).toBeUndefined();
     } finally { db.close(); }
   });
 
@@ -206,6 +287,34 @@ describe("rig brake over the queue", () => {
       expect(status.history).toHaveLength(1);
       expect(status.history[0]).toMatchObject({ reason: "x", endedBy: "off" });
       expect(typeof status.history[0].heldSeconds).toBe("number");
+    } finally { db.close(); }
+  });
+});
+
+describe("rig brake and the stuck sweep", () => {
+  it("defers overdue findings for the braked rig while other rigs continue", async () => {
+    const db = freshDb();
+    try {
+      const rigs = new RigRepository(db);
+      const queue = new QueueRepository(db, new EventBus(db), { validateRig: () => true, loadHumanRegistry: () => ({ ok: true, entities: [] }) });
+      const held = rigs.createRig("held-one");
+      const other = rigs.createRig("other-two");
+      rigs.addNode(held.id, "worker", { runtime: "claude-code" });
+      rigs.addNode(other.id, "worker", { runtime: "claude-code" });
+      const overdue = async (destinationSession: string) => {
+        const row = await queue.create({ sourceSession: "sender@third", destinationSession, body: "retained work", nudge: false });
+        queue.claim({ qitemId: row.qitemId, destinationSession });
+        db.prepare("UPDATE queue_items SET closure_required_at=? WHERE qitem_id=?").run(new Date(Date.now() - 60_000).toISOString(), row.qitemId);
+        return row;
+      };
+      const heldRow = await overdue("worker@held-one");
+      const otherRow = await overdue("worker@other-two");
+      queue.deliveryDrains.brakes.on(held.id, { reason: "hold", untilAt: null });
+      await runStuckSweep({ db, queueRepo: queue, status: createStuckSweepStatus(), unclaimedAgeMinutes: 60,
+        log: () => {}, isRegisteredHost: () => false, resolveRecoveryAgentSeat: () => null, resolveOperatorSeat: () => null });
+      const findings = (id: string) => (db.prepare("SELECT qitem_id FROM queue_items WHERE tags LIKE ?").all('%"' + findingDedupTag("overdue-claim", id) + '"%')).length;
+      expect(findings(heldRow.qitemId)).toBe(0);
+      expect(findings(otherRow.qitemId)).toBe(1);
     } finally { db.close(); }
   });
 });

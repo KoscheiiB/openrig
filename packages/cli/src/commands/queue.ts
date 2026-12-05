@@ -566,18 +566,18 @@ interface WorkChoiceCandidate {
   unresolved?: string | null;
 }
 
+/** A rig brake holding this seat: said beside the answer, so a fresh launch learns it is paused and why. */
+export function printBrakeNotice(data: unknown): void {
+  const brake = (data as { brake?: { rigId?: string; reason: string; untilAt?: string | null } } | null)?.brake;
+  if (!brake) return;
+  console.error("");
+  console.error(`This rig is on brake: ${brake.reason}${brake.untilAt ? ` (until ${brake.untilAt})` : ""}. No new work is nudged to you; pending rows wait until the brake is lifted.`);
+}
+
 /** After the plain answer, the candidates the agent must choose between, one line each, so a
  *  refused current work is never just a count. Prints nothing when the daemon sent no choice
  *  (current work is settled, nothing is in progress, or the daemon predates the field).
  *  On stderr, so the answer on stdout still parses as JSON. */
-/** A rig brake holding this seat: said beside the answer, so a fresh launch learns it is paused and why. */
-export function printBrakeNotice(data: unknown): void {
-  const brake = (data as { brake?: { rigId?: string; reason?: string; untilAt?: string | null } } | null)?.brake;
-  if (!brake) return;
-  console.error("");
-  console.error(`This rig is on brake: ${brake.reason ?? "no reason given"}${brake.untilAt ? ` (until ${brake.untilAt})` : ""}. No new work is nudged to you; pending rows wait until the brake is lifted.`);
-}
-
 export function printCurrentWorkChoice(data: unknown): void {
   const choice = (data as { currentWorkChoice?: { instruction?: string; candidates?: WorkChoiceCandidate[];
     unknown?: Array<{ qitemId?: string | null; reason?: string }> } } | null)?.currentWorkChoice;

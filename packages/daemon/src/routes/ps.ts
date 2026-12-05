@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { PsProjectionService } from "../domain/ps-projection.js";
 import { projectionLane } from "../domain/projection-lane.js";
+import type { QueueRepository } from "../domain/queue-repository.js";
 
 import { availableParallelism, loadavg, platform } from "node:os";
 import { getTranscriptCaptureStats } from "../domain/transcript-rotation.js";
@@ -41,6 +42,11 @@ psRoutes.get("/", (c) => {
     // (active-only) list instead of folding every archived rig. The bare-array body is unchanged. It's read after the
     // list, so the list stays the route's first read, and a failure in either is the route's existing 500.
     if (typeof psService.countArchivedRigs === "function") c.header("X-OpenRig-Archived-Count", String(psService.countArchivedRigs()));
-    return c.json(entries);
+    // A rig under a brake carries it (additive: other entries are unchanged).
+    const brakes = (c.get("queueRepo" as never) as QueueRepository | undefined)?.deliveryDrains.brakes.activeByRig();
+    return c.json(brakes?.size ? entries.map((entry) => {
+      const brake = brakes.get(entry.rigId);
+      return brake ? { ...entry, brake: { reason: brake.reason, startedAt: brake.startedAt, untilAt: brake.untilAt } } : entry;
+    }) : entries);
   });
 });

@@ -2447,22 +2447,43 @@ export class QueueRepository {
     return result();
   }
 
-  /** An ended rig brake wakes each agent seat of the rig that has a pending wake once: the oldest pending notice per seat
-   *  is released through the same drain a delivery-drain END uses. The rest of that seat's rows are in what the seat reads
-   *  on waking. Returns the seats woken for. */
+  /** An ended rig brake wakes each agent seat of the rig that has a pending row once. A seat with a pending wake notice
+   *  gets its oldest one released through the same drain a delivery-drain END uses; a seat whose notice was already
+   *  delivered before the brake gets one wake for its oldest pending row. Returns the seats woken. */
   async releaseBrakeWakes(rigId: string): Promise<{ seats: string[] }> {
-    const entries = this.db.prepare(`SELECT o.outbox_id AS outboxId, o.destination_session AS destination FROM outbox_entries o
+    const brakes = this.deliveryDrains.brakes;
+    const inRig = new Map<string, boolean>();
+    const agentInRig = (seat: string): boolean => {
+      if (!inRig.has(seat)) inRig.set(seat, brakes.agentSeatRig(seat) === rigId);
+      return inRig.get(seat)!;
+    };
+    const notices = this.db.prepare(`SELECT o.outbox_id AS outboxId, o.destination_session AS destination FROM outbox_entries o
       JOIN queue_items q ON q.qitem_id = o.audit_pointer AND q.state = 'pending' AND q.destination_session = o.destination_session
       WHERE o.delivery_state = 'pending' AND substr(o.outbox_id, 1, ?) = ? ORDER BY o.rowid`)
       .all(WAKE_INTENT_PREFIX.length, WAKE_INTENT_PREFIX) as Array<{ outboxId: string; destination: string }>;
-    const chosen = new Map<string, string>();
-    for (const entry of entries) {
-      if (!chosen.has(entry.destination) && this.deliveryDrains.brakes.agentSeatRig(entry.destination) === rigId) chosen.set(entry.destination, entry.outboxId);
+    const noticeOf = new Map<string, string>();
+    for (const notice of notices) {
+      if (!noticeOf.has(notice.destination) && agentInRig(notice.destination)) noticeOf.set(notice.destination, notice.outboxId);
     }
-    if (chosen.size === 0) return { seats: [] };
-    const released = new Set(chosen.values());
-    await this.drainPendingWakeIntents({ eligible: (entry) => released.has(entry.outboxId) });
-    return { seats: [...chosen.keys()] };
+    const rows = this.db.prepare(`SELECT qitem_id AS qitemId, source_session AS source, destination_session AS destination FROM queue_items
+      WHERE state = 'pending' AND claimed_at IS NULL ORDER BY ts_created, rowid`)
+      .all() as Array<{ qitemId: string; source: string; destination: string }>;
+    const bare = new Map<string, { qitemId: string; source: string }>();
+    for (const row of rows) {
+      if (!noticeOf.has(row.destination) && !bare.has(row.destination) && agentInRig(row.destination)) bare.set(row.destination, row);
+    }
+    if (noticeOf.size > 0) {
+      const released = new Set(noticeOf.values());
+      await this.drainPendingWakeIntents({ eligible: (entry) => released.has(entry.outboxId) });
+    }
+    for (const [seat, row] of bare) await this.maybeNudge(row.qitemId, seat, undefined, row.source);
+    return { seats: [...noticeOf.keys(), ...bare.keys()] };
+  }
+
+  /** Ends every rig brake whose until time has passed and wakes each such rig's held seats once. */
+  async releaseExpiredBrakes(): Promise<void> {
+    if (!this.db.open) return;
+    for (const brake of this.deliveryDrains.brakes.expireDue()) await this.releaseBrakeWakes(brake.rigId);
   }
 
   /** Positive evidence only that a wake can't land now: no transport can hold the address, the address is a bound
