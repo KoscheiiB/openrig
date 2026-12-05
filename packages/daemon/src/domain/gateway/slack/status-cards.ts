@@ -186,9 +186,9 @@ export class StatusCardFlusher {
     this.running = true;
     let sent = 0;
     try {
-      if (this.opts.auto?.() && this.now().getTime() - this.lastRefreshAt >= REFRESH_INTERVAL_MS) {
+      if (this.now().getTime() - this.lastRefreshAt >= REFRESH_INTERVAL_MS) {
         this.lastRefreshAt = this.now().getTime();
-        await this.refresh();
+        if (this.opts.auto?.()) await this.refresh();
       }
       for (const card of this.cards.owed()) {
         const now = this.now().getTime();
