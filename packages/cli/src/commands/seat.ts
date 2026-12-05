@@ -1438,7 +1438,7 @@ Examples:
 Read-only, for Claude Code seats. The guidance files and prompt file OpenRig put in the
 seat's prompt (shared, pod, member, append_system_prompt_file) count the bytes recorded when
 the prompt was built; the rest is measured when you run it: the seat's agent_file, the project
-CLAUDE.md files Claude reads from the seat's folder up to /, the user-level CLAUDE.md, and the
+CLAUDE.md files Claude reads from the seat's folder up to but not including /, the user-level CLAUDE.md, and the
 startup files and text OpenRig sends. Hook output, tool and skill listings, MCP tool
 definitions and the other sources named in the notes aren't measured.
 The daemon records no first-turn token count per seat, so the token figure is an
@@ -2452,10 +2452,9 @@ interface StartupReportView {
   limitBytes: number | null;
   trim?: { source: string; bytes: number };
   overLimit: boolean | null;
+  notMeasured?: string;
   notes: string[];
 }
-
-const NOT_MEASURED_NOTE = "not measured:";
 
 function printStartupReports(reports: StartupReportView[]): void {
   for (const report of reports) {
@@ -2470,9 +2469,9 @@ function printStartupReports(reports: StartupReportView[]): void {
         ? `  OVER the limit of ${report.limitBytes} bytes by ${report.totalBytes - report.limitBytes}; trim ${report.trim?.source} (${report.trim?.bytes} bytes), the largest source`
         : `  Within the limit of ${report.limitBytes} bytes`);
     }
-    for (const note of report.notes.filter((entry) => !entry.startsWith(NOT_MEASURED_NOTE))) console.log(`  Note: ${note}`);
+    for (const note of report.notes) console.log(`  Note: ${note}`);
   }
-  const notMeasured = reports[0]?.notes.find((note) => note.startsWith(NOT_MEASURED_NOTE));
+  const notMeasured = reports[0]?.notMeasured;
   if (notMeasured) console.log(`Note: ${notMeasured}`);
 }
 

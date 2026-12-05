@@ -13,6 +13,7 @@ export interface SeatStartupReport extends StartupContextReport {
   seat: { nodeId: string; rigId: string; rigName: string; logicalId: string; runtime: string; cwd: string | null };
   sources: StartupSource[];
   estimate: string;
+  notMeasured: string;
   notes: string[];
 }
 
@@ -63,7 +64,7 @@ export function seatStartupReport(
   if (seat.runtime !== "claude-code") {
     return { ok: false, code: "startup_report_unsupported", message: `The startup report is for Claude Code seats; this seat runs ${seat.runtime ?? "no runtime"}.` };
   }
-  const notes = [NOT_MEASURED];
+  const notes: string[] = [];
   const sources: StartupSource[] = [];
   const add = (name: string, kind: string, bytes: number | undefined) => {
     if (bytes !== undefined && !sources.some((source) => source.name === name)) sources.push({ name, kind, bytes });
@@ -119,6 +120,6 @@ export function seatStartupReport(
   const summary = summarizeStartupContext(sources, limitFromRecipe(getRecipe(seat.nodeId), seat.logicalId));
   return {
     ok: true,
-    report: { seat: { nodeId: seat.nodeId, rigId: seat.rigId, rigName: seat.rigName, logicalId: seat.logicalId, runtime: seat.runtime, cwd: stored?.cwd ?? null }, sources, ...summary, estimate: ESTIMATE_LABEL, notes },
+    report: { seat: { nodeId: seat.nodeId, rigId: seat.rigId, rigName: seat.rigName, logicalId: seat.logicalId, runtime: seat.runtime, cwd: stored?.cwd ?? null }, sources, ...summary, estimate: ESTIMATE_LABEL, notMeasured: NOT_MEASURED, notes },
   };
 }

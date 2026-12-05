@@ -207,7 +207,7 @@ describe("rig seat startup-report (#26)", () => {
     { name: "user_claude_md", bytes: 50 }, { name: "startup_text", bytes: 10 }],
     totalBytes: 1060, estimatedTokens: 265, estimate: "estimate: bytes / 4",
     topSources: [{ name: "project_claude_md: CLAUDE.md", bytes: 900 }, { name: "pod_guidance: g/pod.md", bytes: 100 }, { name: "user_claude_md", bytes: 50 }],
-    limitBytes: 1000, overLimit: true, trim: { source: "project_claude_md: CLAUDE.md", bytes: 900 }, notes: ["not measured: hook output"] };
+    limitBytes: 1000, overLimit: true, trim: { source: "project_claude_md: CLAUDE.md", bytes: 900 }, notMeasured: "not measured: hook output", notes: [] };
 
   it("asks for one seat and prints its largest sources, the labelled estimate and the source to trim", async () => {
     const calls: Array<{ path: string; body: unknown }> = [];

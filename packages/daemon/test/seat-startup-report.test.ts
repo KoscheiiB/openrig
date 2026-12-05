@@ -108,8 +108,8 @@ describe("a Claude seat's startup report", () => {
     const result = seatStartupReport(db, node.id, () => null);
     if (!result.ok) throw new Error(result.message);
     expect(result.report.sources.map((s) => s.kind)).toEqual(["project_claude_md", "project_claude_md", "project_claude_md", "project_claude_md", "user_claude_md"]);
-    expect(result.report.notes.join(" ")).toContain("auto memory");
-    expect(result.report.notes.join(" ")).toContain("hook output");
+    expect(result.report.notMeasured).toContain("auto memory");
+    expect(result.report.notMeasured).toContain("hook output");
     expect(result.report.notes.join(" ")).toContain("no saved startup context");
     db.close();
   });
