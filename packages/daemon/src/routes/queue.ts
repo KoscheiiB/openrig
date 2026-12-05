@@ -2400,7 +2400,9 @@ export function queueRoutes(): Hono {
       return c.json({ error: "recentLimit must be a number" }, 400);
     }
     const repo = getRepo(c);
-    const position = repo.whoami(session, { recentLimit });
+    const brake = repo.deliveryDrains.brakes.forSeat(session);
+    const position = { ...repo.whoami(session, { recentLimit }),
+      ...(brake ? { brake: { rigId: brake.rigId, reason: brake.reason, startedAt: brake.startedAt, untilAt: brake.untilAt } } : {}) };
     // OPR.0.5.8.14: the derived work node rides the verb that already answers "what does
     // the daemon think I hold". Same DI style as the sibling routes; a missing store means
     // no configured root, which the derivation reports as a refusal rather than a guess.

@@ -2447,6 +2447,24 @@ export class QueueRepository {
     return result();
   }
 
+  /** An ended rig brake wakes each agent seat of the rig that has a pending wake once: the oldest pending notice per seat
+   *  is released through the same drain a delivery-drain END uses. The rest of that seat's rows are in what the seat reads
+   *  on waking. Returns the seats woken for. */
+  async releaseBrakeWakes(rigId: string): Promise<{ seats: string[] }> {
+    const entries = this.db.prepare(`SELECT o.outbox_id AS outboxId, o.destination_session AS destination FROM outbox_entries o
+      JOIN queue_items q ON q.qitem_id = o.audit_pointer AND q.state = 'pending' AND q.destination_session = o.destination_session
+      WHERE o.delivery_state = 'pending' AND substr(o.outbox_id, 1, ?) = ? ORDER BY o.rowid`)
+      .all(WAKE_INTENT_PREFIX.length, WAKE_INTENT_PREFIX) as Array<{ outboxId: string; destination: string }>;
+    const chosen = new Map<string, string>();
+    for (const entry of entries) {
+      if (!chosen.has(entry.destination) && this.deliveryDrains.brakes.agentSeatRig(entry.destination) === rigId) chosen.set(entry.destination, entry.outboxId);
+    }
+    if (chosen.size === 0) return { seats: [] };
+    const released = new Set(chosen.values());
+    await this.drainPendingWakeIntents({ eligible: (entry) => released.has(entry.outboxId) });
+    return { seats: [...chosen.keys()] };
+  }
+
   /** Positive evidence only that a wake can't land now: no transport can hold the address, the address is a bound
    * terminal seat (a shell or a TUI: performWakeSend types nothing there, so a retry can only fail the same way and
    * move the row's last nudge time, which the stuck sweep reads as new evidence; #2939), or the newest session under
