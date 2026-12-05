@@ -641,6 +641,28 @@ describe("guidance files in a seat's prompt (#62)", () => {
     expect(rehydrateSeatSkills(paths())).toMatchObject({ restored: [], missing: [prompt] });
   });
 
+  it("a clean keeps an edited generated prompt and one whose part has changed", () => {
+    const { shared, pod } = files();
+    const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, pod] });
+    if (!prepared.ok) throw new Error(prepared.message);
+    const prompt = prepared.additions.appendSystemPromptFile!;
+    writeFileSync(pod.file, "Pod rules, edited.\n");
+    expect(cleanSeatSkills(paths())).toMatchObject({ removed: [], kept: [prompt] });
+    writeFileSync(pod.file, "Pod rules.\n");
+    writeFileSync(prompt, "edited\n", { mode: 0o600 });
+    expect(cleanSeatSkills(paths())).toMatchObject({ removed: [], kept: [prompt] });
+    expect(readFileSync(prompt, "utf8")).toBe("edited\n");
+  });
+
+  it("a clean removes an unchanged generated prompt", () => {
+    const { shared, pod } = files();
+    const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, pod] });
+    if (!prepared.ok) throw new Error(prepared.message);
+    const prompt = prepared.additions.appendSystemPromptFile!;
+    expect(cleanSeatSkills(paths())).toMatchObject({ removed: [prompt] });
+    expect(existsSync(prompt)).toBe(false);
+  });
+
   it("a fork keeps the record of what the source's prompt holds", () => {
     const { shared, own } = files();
     const source = paths();

@@ -267,8 +267,11 @@ export function joinPromptParts(parts: Buffer[]): Buffer {
 }
 
 /** Whether a recorded copy's source still has the bytes OpenRig wrote from it, so a restore can rebuild that copy. */
-const sourceHasRecordedBytes = (entry: { sha256: string; source: string }): boolean => {
-  try { return sha256(fs.readFileSync(entry.source)) === entry.sha256; } catch { return false; }
+const sourceHasRecordedBytes = (entry: { sha256: string; source: string; parts?: string[] }): boolean => {
+  try {
+    const bytes = entry.parts ? joinPromptParts(entry.parts.map((part) => fs.readFileSync(part))) : fs.readFileSync(entry.source);
+    return sha256(bytes) === entry.sha256;
+  } catch { return false; }
 };
 
 /**
