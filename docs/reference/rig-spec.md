@@ -264,19 +264,6 @@ or absent `ask` is left out of the record, which keeps a seat without asks exact
 Other runtimes, mode settings, arbitrary settings and parenthesized MCP rules are rejected. Shape
 validation does not establish support by every Claude version.
 
-### Credential files are denied by default
-
-A Claude launch whose permissions OpenRig composes (the kernel and team defaults, or a seat's own `claude_permissions`) carries deny rules for the files that hold a person's Claude login: `~/.claude/settings.json`,
-`~/.claude/settings.local.json`, `~/.claude/.credentials.json` and `~/.claude.json`. The file tools are denied by path
-(`Read(~/.claude/settings.json)`), and the shell is denied any command that names the file, whatever reads it and
-however the home folder is spelled (`~`, `$HOME`, `${HOME}` or its full path). A seat that needs one of these files lists
-the identical rule in its own `claude_permissions.allow`, and that default rule is left out for the seat.
-
-These are rules in Claude's permission check, not containment. A seat that runs arbitrary code, changes directory first,
-or uses a `CLAUDE_CONFIG_DIR` elsewhere can still reach the file. A launch with no composed permissions, such as a
-plain floor launch, is unchanged, and a running seat gets the rules at its next launch. Text that looks like a credential (API keys, bearer tokens, private keys) is also masked when a pane is
-captured through `rig capture` or relayed to Slack, as it already is in transcripts.
-
 An OpenRig that reads seat rules but lacks `ask` support (such as 0.7.24) refuses to launch, fork
 or export a seat whose rules include `ask`, and refuses a spec that declares it, naming the key. An
 OpenRig from before seat rules doesn't refuse: it leaves the recorded rules out of its launches
@@ -337,6 +324,41 @@ intended rules and establish equivalent native restrictions before using an olde
 managed-launch path. Other version pairs and native enforcement need their own checks.
 The launch still uses inline JSON, subject to the operating system's argument-size
 limits.
+
+### Credential files are denied by default
+
+A Claude launch whose permissions OpenRig composes (the kernel and team defaults, or a seat's own `claude_permissions`)
+carries deny rules for the files that hold a login:
+
+- the four user-level files `~/.claude/settings.json`, `~/.claude/settings.local.json`, `~/.claude/.credentials.json`
+  and `~/.claude.json`;
+- the same four files in the seat's own Claude config folder, when it has one that is not `~/.claude` (an account home
+  or a `CLAUDE_CONFIG_DIR` the launch is given), by full path;
+- the token files OpenRig records for the seat (`claude_token`, `rig provider --token-file`), by full path.
+
+The file tools are denied by path (`Read(~/.claude/settings.json)`), and the shell is denied any command that names the
+file, whatever reads it, however the home folder is spelled (`~`, `$HOME`, `${HOME}`, either of the last two in double
+quotes, or its full path). `rig seat permissions <seat> --json` lists the rules under
+`permissions.account.openRigAdds.claudeDeny`.
+
+Two limits are kept on purpose:
+
+- The rules exist only where OpenRig composes the launch's permissions. A launch with none, such as a plain floor
+  launch, is unchanged and carries no credential rules.
+- A shell command that names one of these paths is refused even when it only mentions the path (an `echo`, a `grep`
+  pattern, a commit message). A seat that needs one of the files lists the identical rule in its own
+  `claude_permissions.allow`, and that default rule is left out for the seat.
+
+These are rules in Claude's permission check, not containment. A seat that runs arbitrary code, changes directory first
+and names the file relatively, or reaches the folder through a link can still read it. A running seat gets the rules at
+its next fresh launch, restore or resume; a restart in place keeps the settings the running process started with.
+
+Text that looks like a credential (API keys, bearer tokens, private keys) is masked as it is in transcripts when a pane
+is captured through `rig capture` or a pane preview, and when it is relayed to Slack. A token that the pane wrapped
+across rows is masked too: the screen keeps its rows, with `[REDACTED]` where the token starts and the rest of it
+dropped. The input box's text and hint are masked the same way. A transcript search (`rig transcript <seat> --grep`) matches the
+stored text, so a pattern shaped like a credential still finds its lines, and both the echoed pattern and the matches
+come back masked.
 
 ### Per-member Claude auto mode settings
 
@@ -1312,20 +1334,24 @@ pods:
 ### Reading what a seat loads at start
 
 `rig seat startup-report [<seat>] [--json]` lists, for a Claude seat, the bytes each source adds to what it loads at
-start. With no seat it reports every Claude seat in an active rig. It is read only and measures when you run it, so an
-edit made since the seat started shows. The sources:
+start. With no seat it reports every Claude seat in an active rig. It is read only. The sizes of the guidance and prompt
+files are the ones recorded when the seat's prompt was built; every other source is measured when you run it, so an edit
+made since the seat started shows. The sources:
 
 | Source | Where the bytes come from |
 |--------|---------------------------|
 | `shared_guidance`, `pod_guidance`, `member_guidance`, `append_system_prompt_file` | The files recorded when the seat's prompt was built (see above) |
 | `agent_file` | The seat's copy of its agent definition |
-| `project_claude_md` | `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the seat's folder and each folder above it up to the repository root (only the seat's folder when there is no repository) |
-| `user_claude_md` | `CLAUDE.md` in the seat's Claude home (`CLAUDE_CONFIG_DIR`, else `~/.claude`) |
+| `project_claude_md` | `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the seat's folder and every folder above it, up to but not including `/`; the user-level file is listed once, as `user_claude_md` |
+| `user_claude_md` | `CLAUDE.md` in the seat's Claude home (its account home or `CLAUDE_CONFIG_DIR`, else `~/.claude`) |
 | `startup_file`, `startup_text` | Startup files delivered as text, and startup text actions, from the seat's saved startup context |
 
 The report gives the total, the largest three sources and an estimate in tokens (bytes divided by 4, labelled as an
-estimate). The daemon records no per-seat first-turn token count, so `firstTurnTokens` is `null` rather than guessed.
-Hook output, tool and skill listings, MCP tool definitions and Claude's built-in system prompt are not measured.
+estimate; the daemon records no per-seat first-turn token count). Hook output, tool and skill listings, MCP tool
+definitions, Claude's built-in system prompt, `.claude/rules` files, `@` imports inside `CLAUDE.md` files and auto
+memory are not measured. `rig doctor` lists each Claude seat's estimate and largest three sources and warns for a seat
+over its limit, and `rig ps --nodes --json` adds `startupContext` (`totalBytes`, `estimatedTokens`, `limitBytes`,
+`overLimit`) to each Claude seat.
 
 Set `startup_context_limit_bytes` on the rig, or on a member to replace the rig's value, to have a seat over it flagged
 (`overLimit`) with the largest source named under `trim`:
@@ -1338,6 +1364,9 @@ pods:
       - id: lead
         startup_context_limit_bytes: 90000
 ```
+
+`rig export` doesn't carry the limit: its YAML starts with a `# Not carried: startup_context_limit_bytes, set for ...`
+line naming the Claude seats that had one, so add it back by hand.
 
 ---
 
