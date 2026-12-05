@@ -13,7 +13,7 @@ import type {
   QueuePriority,
   QueueState,
 } from "../domain/queue-repository.js";
-import { QueueRepositoryError, newQitemId, deriveCrossHostSuccessorId, CROSS_HOST_SUCCESSOR_ID, stampSelfHostSuffix, classifyNudgeFailure, isTypedGateBlocker, isTerminalState, DEFAULT_RECENT_TRANSITIONS_LIMIT } from "../domain/queue-repository.js";
+import { QueueRepositoryError, newQitemId, deriveCrossHostSuccessorId, CROSS_HOST_SUCCESSOR_ID, stampSelfHostSuffix, classifyNudgeFailure, isTypedGateBlocker, isTerminalState, DEFAULT_RECENT_TRANSITIONS_LIMIT, detectTable } from "../domain/queue-repository.js";
 import type { QueueItem, QueueCreateInput } from "../domain/queue-repository.js";
 import { NO_TIMED_BACKSTOP } from "../domain/queue-waiting.js";
 import { parseSessionName, isHumanSeatSessionRef } from "../domain/session-name.js";
@@ -2986,10 +2986,10 @@ export function queueRoutes(): Hono {
     const lateAnswer = repo.lateAnswerStatus(item);
     const notes = repo.notesSinceClaim(item);
     const transfer = repo.transferFence(qitemId);
-    const threadRoot = new ThreadSeatMap(repo.db).resolveByConversation(qitemId);
-    const humanReminders = isHumanSeatSessionRef(item.destinationSession) || (item.blockedOn !== null && isHumanSeatSessionRef(item.blockedOn))
-      ? reminderSummary(repo, getOpenRigHome(), item) : null;
-    const statusCard = threadRoot ? new ThreadStatusCards(repo.db).get(threadRoot.channel, threadRoot.threadTs) : null;
+    const threadRoot = detectTable(repo.db, "thread_seat_map") ? new ThreadSeatMap(repo.db).resolveByConversation(qitemId) : null;
+    const humanReminders = isAttentionItem(item) ? reminderSummary(repo, getOpenRigHome(), item) : null;
+    const statusCard = threadRoot && detectTable(repo.db, "thread_status_cards")
+      ? new ThreadStatusCards(repo.db).get(threadRoot.channel, threadRoot.threadTs) : null;
     const threadDelegates = threadRoot ? threadDelegationsFor(repo, threadRoot).map((d) => ({ seat: d.seat, by: d.by })) : [];
     return c.json({
       ...item,
