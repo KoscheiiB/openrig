@@ -691,13 +691,15 @@ describe("malformed topology stays a validation result", () => {
   });
 });
 
-describe("a Claude member's own agent, prompt file and plugin folders (OPR.0.7.0.9)", () => {
-  const withFields = (index: number, fields: Record<string, unknown>) => {
-    const rig = structuredClone(VALID_RIG);
-    Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
-    return rig;
-  };
+const withFields = (index: number, fields: Record<string, unknown>) => {
+  const rig = structuredClone(VALID_RIG);
+  Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
+  return rig;
+};
+const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
+const withRig = (fields: Record<string, unknown>) => ({ ...structuredClone(VALID_RIG), ...fields });
 
+describe("a Claude member's own agent, prompt file and plugin folders (OPR.0.7.0.9)", () => {
   it("reads the three named settings on a Claude member, as paths beside the spec", () => {
     const rig = withFields(0, { agent_file: "agents/reviewer.md", append_system_prompt_file: "prompts/house.md", plugin_dirs: ["plugins/review"] });
     expect(RigSpecSchema.validate(rig).valid).toBe(true);
@@ -710,7 +712,6 @@ describe("a Claude member's own agent, prompt file and plugin folders (OPR.0.7.0
   });
 
   it("says why it can't take them: another runtime, a path outside the spec's folder, or a malformed list", () => {
-    const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
     expect(errors(withFields(1, { agent_file: "agents/reviewer.md" }))).toMatch(/members\[1\]\.agent_file: only for Claude members/);
     expect(errors(withFields(0, { append_system_prompt_file: "/etc/prompt.md" }))).toMatch(/append_system_prompt_file: absolute paths are not allowed/);
     expect(errors(withFields(0, { plugin_dirs: ["../outside"] }))).toMatch(/plugin_dirs\[0\]: path traversal/);
@@ -721,16 +722,9 @@ describe("a Claude member's own agent, prompt file and plugin folders (OPR.0.7.0
 });
 
 describe("guidance per pod or member, with shared rules in one place (#62)", () => {
-  const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
-  const withRig = (fields: Record<string, unknown>) => ({ ...structuredClone(VALID_RIG), ...fields });
   const withPod = (fields: Record<string, unknown>) => {
     const rig = structuredClone(VALID_RIG);
     Object.assign(rig.pods[0] as Record<string, unknown>, fields);
-    return rig;
-  };
-  const withMember = (index: number, fields: Record<string, unknown>) => {
-    const rig = structuredClone(VALID_RIG);
-    Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
     return rig;
   };
 
@@ -763,24 +757,16 @@ describe("guidance per pod or member, with shared rules in one place (#62)", () 
     expect(errors(withPod({ guidance_file: "/etc/pod.md" }))).toMatch(/pods\[0\]\.guidance_file: absolute paths are not allowed/);
     expect(errors(withPod({ guidance_file: "a/../../pod.md" }))).toMatch(/pods\[0\]\.guidance_file: path traversal/);
     expect(errors(withPod({ guidance_file: "" }))).toMatch(/pods\[0\]\.guidance_file: must be a path beside the spec/);
-    expect(errors(withMember(0, { guidance_file: "/etc/member.md" }))).toMatch(/members\[0\]\.guidance_file: absolute paths are not allowed/);
-    expect(errors(withMember(0, { guidance_file: ["x.md"] }))).toMatch(/members\[0\]\.guidance_file: must be a path beside the spec/);
+    expect(errors(withFields(0, { guidance_file: "/etc/member.md" }))).toMatch(/members\[0\]\.guidance_file: absolute paths are not allowed/);
+    expect(errors(withFields(0, { guidance_file: ["x.md"] }))).toMatch(/members\[0\]\.guidance_file: must be a path beside the spec/);
   });
 
   it("takes a member's own guidance_file on Claude members only, and names the key on any other runtime", () => {
-    expect(errors(withMember(1, { guidance_file: "guidance/member.md" }))).toMatch(/members\[1\]\.guidance_file: only for Claude members/);
+    expect(errors(withFields(1, { guidance_file: "guidance/member.md" }))).toMatch(/members\[1\]\.guidance_file: only for Claude members/);
   });
 });
 
 describe("a limit on a seat's startup sources (#26)", () => {
-  const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
-  const withRig = (fields: Record<string, unknown>) => ({ ...structuredClone(VALID_RIG), ...fields });
-  const withMember = (index: number, fields: Record<string, unknown>) => {
-    const rig = structuredClone(VALID_RIG);
-    Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
-    return rig;
-  };
-
   it("reads the rig and member keys, and the codec writes them back; a spec without them has none", () => {
     const rig = withRig({ startup_context_limit_bytes: 60000 });
     (rig.pods[0]!.members[0] as Record<string, unknown>)["startup_context_limit_bytes"] = 90000;
@@ -799,19 +785,13 @@ describe("a limit on a seat's startup sources (#26)", () => {
   it("wants a whole number of bytes, 1 or more, and on a Claude member only", () => {
     for (const bad of [0, -1, 1.5, "100", null, true]) {
       expect(errors(withRig({ startup_context_limit_bytes: bad })), JSON.stringify(bad)).toMatch(/^startup_context_limit_bytes: must be a whole number of bytes, 1 or more/);
-      expect(errors(withMember(0, { startup_context_limit_bytes: bad })), JSON.stringify(bad)).toMatch(/members\[0\]\.startup_context_limit_bytes: must be a whole number of bytes/);
+      expect(errors(withFields(0, { startup_context_limit_bytes: bad })), JSON.stringify(bad)).toMatch(/members\[0\]\.startup_context_limit_bytes: must be a whole number of bytes/);
     }
-    expect(errors(withMember(1, { startup_context_limit_bytes: 1000 }))).toMatch(/members\[1\]\.startup_context_limit_bytes: only for Claude members/);
+    expect(errors(withFields(1, { startup_context_limit_bytes: 1000 }))).toMatch(/members\[1\]\.startup_context_limit_bytes: only for Claude members/);
   });
 });
 
 describe("a Claude member's own plugin channels (#2044)", () => {
-  const withFields = (index: number, fields: Record<string, unknown>) => {
-    const rig = structuredClone(VALID_RIG);
-    Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
-    return rig;
-  };
-  const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
 
   it("reads plugin entries on a Claude member, in order, and the codec writes them back", () => {
     const rig = withFields(0, { plugin_channels: ["plugin:example-channel@example", "plugin:a.b_c-1@market_place.2"] });

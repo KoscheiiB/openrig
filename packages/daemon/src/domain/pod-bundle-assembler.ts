@@ -257,27 +257,25 @@ export class PodBundleAssembler {
     return { manifest, collectedFiles, ...(warnings.length > 0 ? { warnings } : {}) };
   }
 
-  private collectDeclaredFile(relPath: string, key: string, owner: string, rigRoot: string, outputDir: string, collected: string[]): void {
+  private declaredPath(relPath: string, key: string, owner: string, rigRoot: string): string {
     const absPath = nodePath.resolve(rigRoot, relPath);
     if (!this.fs.exists(absPath)) throw new Error(`Declared ${key} not found for ${owner}: ${relPath} (resolved to ${absPath}).`);
+    return absPath;
+  }
+
+  private collectDeclaredFile(relPath: string, key: string, owner: string, rigRoot: string, outputDir: string, collected: string[]): void {
+    this.declaredPath(relPath, key, owner, rigRoot);
     this.collectRigFile(relPath, rigRoot, outputDir, collected);
   }
 
   private collectMemberAdditions(member: { agentFile?: string; appendSystemPromptFile?: string; guidanceFile?: string; pluginDirs?: string[] }, seat: string,
     rigRoot: string, outputDir: string, collected: string[]): void {
-    const declared = (relPath: string, key: string): string => {
-      const absPath = nodePath.resolve(rigRoot, relPath);
-      if (!this.fs.exists(absPath)) throw new Error(`Declared ${key} not found for member ${seat}: ${relPath} (resolved to ${absPath}).`);
-      return absPath;
-    };
     for (const [relPath, key] of [[member.agentFile, "agent_file"], [member.appendSystemPromptFile, "append_system_prompt_file"], [member.guidanceFile, "guidance_file"]] as const) {
-      if (!relPath) continue;
-      declared(relPath, key);
-      this.collectRigFile(relPath, rigRoot, outputDir, collected);
+      if (relPath) this.collectDeclaredFile(relPath, key, `member ${seat}`, rigRoot, outputDir, collected);
     }
     for (const relPath of member.pluginDirs ?? []) {
       const realRoot = this.fs.realpath(nodePath.resolve(rigRoot));
-      const realDir = this.fs.realpath(declared(relPath, "plugin_dirs folder"));
+      const realDir = this.fs.realpath(this.declaredPath(relPath, "plugin_dirs folder", `member ${seat}`, rigRoot));
       if (realDir !== realRoot && !realDir.startsWith(nodePath.join(realRoot, nodePath.sep))) {
         throw new Error(`"${relPath}" resolves outside the rig root through a symlink; copy the folder into the rig to bundle it`);
       }

@@ -152,9 +152,7 @@ export class RigSpecSchema {
     }
 
     if (obj["shared_guidance_file"] !== undefined) {
-      const pathErr = typeof obj["shared_guidance_file"] === "string" && obj["shared_guidance_file"].trim()
-        ? validateSafePath(obj["shared_guidance_file"], "shared_guidance_file")
-        : "shared_guidance_file: must be a path beside the spec";
+      const pathErr = validateBesideSpecPath(obj["shared_guidance_file"], "shared_guidance_file");
       if (pathErr) errors.push(pathErr);
     }
 
@@ -513,9 +511,7 @@ function validatePod(pod: Record<string, unknown>, index: number, podIds: Set<st
   }
 
   if (pod["guidance_file"] !== undefined) {
-    const pathErr = typeof pod["guidance_file"] === "string" && pod["guidance_file"].trim()
-      ? validateSafePath(pod["guidance_file"], `${prefix}.guidance_file`)
-      : `${prefix}.guidance_file: must be a path beside the spec`;
+    const pathErr = validateBesideSpecPath(pod["guidance_file"], `${prefix}.guidance_file`);
     if (pathErr) errors.push(pathErr);
   }
 
@@ -1343,8 +1339,12 @@ function validateStartupContextLimit(value: unknown, label: string): string | nu
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? null : `${label}: must be a whole number of bytes, 1 or more`;
 }
 
-/** OPR.0.7.0.9 — a Claude member's own agent file, appended prompt file and plugin folders: paths beside the spec.
- *  #2044 — and its plugin channels, passed as Claude's `--channels`. */
+function validateBesideSpecPath(value: unknown, label: string): string | null {
+  return typeof value === "string" && value.trim() ? validateSafePath(value, label) : `${label}: must be a path beside the spec`;
+}
+
+/** OPR.0.7.0.9 — a Claude member's own agent file, appended prompt file, guidance file and plugin folders: paths beside
+ *  the spec. #2044 — and its plugin channels, passed as Claude's `--channels`. #26 — and its start-up limit. */
 function validateClaudeAdditions(member: Record<string, unknown>, prefix: string, advisories: string[]): string[] {
   const errors: string[] = [];
   for (const key of ["agent_file", "append_system_prompt_file", "guidance_file", "startup_context_limit_bytes", "plugin_dirs", "plugin_channels"]) {
@@ -1358,7 +1358,7 @@ function validateClaudeAdditions(member: Record<string, unknown>, prefix: string
   }
   for (const key of ["agent_file", "append_system_prompt_file", "guidance_file"]) {
     if (member[key] === undefined) continue;
-    const pathError = typeof member[key] === "string" && member[key].trim() ? validateSafePath(member[key], `${prefix}.${key}`) : `${prefix}.${key}: must be a path beside the spec`;
+    const pathError = validateBesideSpecPath(member[key], `${prefix}.${key}`);
     if (pathError) errors.push(pathError);
   }
   const dirs = member["plugin_dirs"];

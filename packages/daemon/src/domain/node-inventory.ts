@@ -1024,12 +1024,8 @@ interface InventoryBuildContext {
 /** The guidance files a Claude seat's prompt was built from, read from its seat storage; nothing for any other seat. */
 function seatGuidanceFilesField(row: InventoryRow): { guidanceFiles?: string[] } {
   if (row.runtime !== "claude-code") return {};
-  try {
-    const files = seatGuidanceFiles(seatSkillPaths({ rigId: row.rig_id, logicalId: row.logical_id, runtime: row.runtime }));
-    return files.length > 0 ? { guidanceFiles: files } : {};
-  } catch {
-    return {};
-  }
+  const files = seatGuidanceFiles(seatSkillPaths({ rigId: row.rig_id, logicalId: row.logical_id, runtime: row.runtime }));
+  return files.length > 0 ? { guidanceFiles: files } : {};
 }
 
 interface ProjectedNodeInventoryItem {
