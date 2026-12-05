@@ -35,6 +35,8 @@ interface PsEntry {
   /** OPR.0.4.4.21 — additive: seats needing attention (lifecycle/startup
    *  attention, needs_input, held, startup error) folded daemon-side. */
   attentionCount?: number;
+  /** Additive: present while a rig brake holds the rig's agent seats. */
+  brake?: { reason: string; startedAt: string; untilAt: string | null };
   lifecycleState?: "running" | "recoverable" | "stopped" | "degraded" | "attention_required";
   uptime: string | null;
   latestSnapshot: string | null;
@@ -1360,6 +1362,10 @@ Exit codes:
         for (const process of item.processes) {
           console.log(`  Observed descendant: pid ${process.pid}, command ${process.command}, started ${process.startedAt} (sampled ${item.observedAt}).`);
         }
+      }
+
+      for (const e of humanList as PsEntry[]) {
+        if (e.brake) console.log(`Brake on (${e.rigName ?? e.name}): ${e.brake.reason}${e.brake.untilAt ? ` (ends ${e.brake.untilAt})` : ""}; lift with: rig brake off ${e.rigName ?? e.name}`);
       }
 
       const headers = ["RIG", "NODES", "RUNNING", "ACTIVE", "WORK", "ATTN", "STATUS", "LIFECYCLE", "UPTIME", "SNAPSHOT"];

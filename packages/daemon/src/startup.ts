@@ -676,6 +676,10 @@ export async function createDaemon(opts?: DaemonOptions): Promise<DaemonResult> 
     (sessionName) => sessionRegistry.currentOccupantGenerationForSession(sessionName),
   );
   queueRepoInstance.attachWatchdogJobsRepository(watchdogJobsRepoInstance);
+  // A rig brake with an until time ends when it passes: each such rig's held work is woken once, as `rig brake off` does.
+  setInterval(() => {
+    void queueRepoInstance.releaseExpiredBrakes().catch((error) => console.error("Rig brake expiry:", error));
+  }, 10_000).unref();
   const watchdogAutoRegistration = new WatchdogAutoRegistration({
     db,
     jobsRepo: watchdogJobsRepoInstance,

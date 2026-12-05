@@ -9,6 +9,9 @@ import { getDaemonStatus, getDaemonUrl, daemonStatusGuard } from "../daemon-life
 import { realDeps } from "./daemon.js";
 import type { StatusDeps } from "./status.js";
 
+/** A number with no unit (`2026`, `1.5`): a span needs one and an instant is not one. */
+export const isBareNumber = (raw: string): boolean => /^\d+(?:\.\d+)?$/.test(raw.trim());
+
 /** Parse a human duration (`90m`, `1h`, `2d`, bare hours `1.5`) into hours.
  *  Returns null on anything unparseable — the caller renders the teaching error. */
 export function parseWindowToHours(raw: string): number | null {
@@ -40,6 +43,28 @@ interface TopPayload {
 interface CostPayload {
   seats: Array<Record<string, unknown> & { seatSession: string; status: string }>;
   note: string;
+}
+
+interface MissionTokens { freshInput: number; cacheWrite: number; cacheRead: number; output: number; inputUnsplit: number }
+
+interface MissionGroup {
+  calls: number;
+  tokens: MissionTokens;
+  totalTokens: number;
+  costUsd: number | null;
+  unpricedCalls: number;
+  coldRewrites: number;
+  coldRewriteMeasurableCalls: number;
+  bySeat: Array<{ seat: string; role: string; calls: number; totalTokens: number; costUsd: number | null; unpricedCalls: number; coldRewrites: number; coldRewriteMeasurableCalls: number }>;
+  byRole: Array<{ role: string; calls: number; totalTokens: number; costUsd: number | null; unpricedCalls: number; shareOfTokens: number | null; shareOfCost: number | null }>;
+}
+
+interface MissionPayload {
+  since: string | null;
+  missions: Array<{ mission: string } & MissionGroup>;
+  overhead: MissionGroup;
+  total: MissionGroup;
+  coverage: { piEntryCalls: number; usageSampleCalls: number; inputNotSplitSeats: string[]; notes: string[] };
 }
 
 const tok = (t: unknown): string => {
@@ -107,6 +132,29 @@ export function costLine(seat: CostPayload["seats"][number]): string {
   if (seat.status === "absent") return `${seat.seatSession}  cost: not reported (${seat["reason"]})  ${tok(seat["tokens"])}`;
   if (seat.status === "no-cost-method") return `${seat.seatSession}  ${tok(seat["tokens"])}  cost: ${seat["note"]}`;
   return `${seat.seatSession}  cost: unknown (${seat["reason"]})`;
+}
+
+const pct = (share: number | null): string => (share === null ? "n/a" : `${(share * 100).toFixed(0)}%`);
+/** The priced part of the cost, with the calls that carried no price named: a partial sum is never shown as the whole. */
+const costText = (g: { costUsd: number | null; unpricedCalls: number }): string =>
+  g.costUsd === null ? "cost unknown" : g.unpricedCalls ? `${formatUsd(g.costUsd)} priced (+${g.unpricedCalls} unpriced calls)` : formatUsd(g.costUsd);
+
+function missionKindsText(t: MissionTokens): string {
+  const parts = [`fresh input ${t.freshInput}`, `cache write ${t.cacheWrite}`, `cache read ${t.cacheRead}`, `output ${t.output}`];
+  if (t.inputUnsplit > 0) parts.splice(3, 0, `input (not split) ${t.inputUnsplit}`);
+  return parts.join(" / ");
+}
+
+const missionHeadLine = (title: string, g: MissionGroup): string => `${title}  ${g.calls} calls, ${g.totalTokens} tokens, ${costText(g)}`;
+
+function missionGroupLines(title: string, g: MissionGroup): string[] {
+  const lines = [missionHeadLine(title, g), `  tokens: ${missionKindsText(g.tokens)}`];
+  for (const s of g.bySeat) {
+    const cold = s.coldRewriteMeasurableCalls > 0 ? `, cold rewrites ${s.coldRewrites}/${s.coldRewriteMeasurableCalls}` : "";
+    lines.push(`  seat ${s.seat} (${s.role})  ${s.calls} calls, ${s.totalTokens} tokens, ${costText(s)}${cold}`);
+  }
+  for (const r of g.byRole) lines.push(`  role ${r.role}  ${r.calls} calls, ${r.totalTokens} tokens (${pct(r.shareOfTokens)}), ${costText(r)}, cost share ${pct(r.shareOfCost)}`);
+  return lines;
 }
 
 export function usageCommand(depsOverride?: StatusDeps): Command {
@@ -260,6 +308,51 @@ recorded while the switches were on stay visible.`)
           : `tokens ${(r.totalInputTokens as number | null) ?? "?"}/${(r.totalOutputTokens as number | null) ?? "?"} used ${(r.usedPercentage as number | null) ?? "?"}%`;
         console.log(`${r.capturedAt}  ${r.seatSession}  [${r.lane}] ${lane}`);
       }
+    });
+
+  cmd
+    .command("mission")
+    .description("cost per mission: usage joined with queue rows tagged mission:<id>, split by seat, role and token kind")
+    .option("--since <time>", "only calls after this time (ISO date or time, or a look-back like 90m, 1h, 2d)")
+    .option("--mission <id>", "only this mission (overhead and the all-calls total stay in the report)")
+    .option("--json", "machine-readable (verbatim route payload)")
+    .addHelpText("after", `
+Each model call is charged to the mission of the last queue row its seat sent or received before the call;
+calls with no such row, or after a row with no mission tag, are overhead. The join is approximate for seats
+that work several missions at once. Pi seats give one call per persisted entry with all four token kinds
+and a cold-rewrite count (calls that wrote most of their context to the cache after an earlier call). Other
+seats (Claude, Codex) give the change between successive cumulative readings: their input is NOT split by cache
+kind (it shows as "input (not split)") and they have no cold-rewrite count. A cost covers only the calls that
+carry a price; the others are counted as unpriced.`)
+    .action(async (opts: { since?: string; mission?: string; json?: boolean }) => {
+      if (opts.since !== undefined && isBareNumber(opts.since)) {
+        console.error(`invalid --since "${opts.since}": add a unit (90m, 2h, 1d) or give an ISO date or time`);
+        process.exitCode = 1;
+        return;
+      }
+      const hours = opts.since !== undefined ? parseWindowToHours(opts.since) : null;
+      const sinceIso = opts.since === undefined ? undefined : hours !== null ? new Date(Date.now() - hours * 3_600_000).toISOString() : opts.since;
+      const deps = getDeps();
+      const client = await getClient(deps);
+      if (!client) return;
+      const params = new URLSearchParams();
+      if (sinceIso) params.set("since", sinceIso);
+      if (opts.mission) params.set("mission", opts.mission);
+      const res = await client.get<MissionPayload>(`/api/telemetry/usage/mission${params.size ? `?${params.toString()}` : ""}`);
+      if (handleHttpError(res, "usage mission", opts.json)) return;
+      if (opts.json) {
+        console.log(JSON.stringify(res.data, null, 2));
+        return;
+      }
+      const body = res.data;
+      if (body.total.calls === 0) {
+        console.log("no usage yet: no seat has reported tokens in this range");
+        return;
+      }
+      for (const m of body.missions) console.log(missionGroupLines(`mission ${m.mission}`, m).join("\n"));
+      if (body.overhead.calls > 0) console.log(missionGroupLines("overhead", body.overhead).join("\n"));
+      console.log(missionHeadLine("total", body.total));
+      for (const note of body.coverage.notes) console.log(`note: ${note}`);
     });
 
   return cmd;

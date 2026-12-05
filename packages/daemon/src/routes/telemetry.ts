@@ -5,6 +5,7 @@
 import { Hono } from "hono";
 import type { Database } from "better-sqlite3";
 import { queryUsageSeries, computeTopBurn, computeCostView } from "../domain/usage-series.js";
+import { computeMissionUsage } from "../domain/mission-usage.js";
 import { readTelemetryPage, TelemetryInputError, type TelemetrySource, type TelemetryStream } from "../domain/finite-telemetry.js";
 import { timeBoundAdvisory } from "../domain/time-bound-advisory.js";
 import { SQL_LIMIT_BOUND } from "./query-limit.js";
@@ -89,6 +90,14 @@ export function telemetryRoutes(deps: TelemetryRouteDeps): Hono {
       return c.json({ error: `invalid window_hours "${windowRaw}" — exceeds the supported date range` }, 400);
     }
     return c.json(computeTopBurn(deps.db(), { windowHours, nowIso, topN }));
+  });
+
+  app.get("/usage/mission", (c) => {
+    const since = c.req.query("since") || undefined;
+    if (since !== undefined && !Number.isFinite(Date.parse(since))) {
+      return c.json({ error: `invalid since "${since}" - must be an ISO date or time` }, 400);
+    }
+    return c.json(computeMissionUsage(deps.db(), { sinceIso: since, mission: c.req.query("mission") || undefined }));
   });
 
   return app;

@@ -112,4 +112,22 @@ describe("Wave-O B2 — parked diagnosis is RIG-SCOPED with the scope named", ()
     expect(body.error).toContain("rig-a");
     expect(body.error).toContain("rig-b");
   });
+
+  it("names a rig brake beside the diagnosis, only for the rig that has one", async () => {
+    const braked = new Hono();
+    braked.use("*", async (c, next) => {
+      c.set("seatActivityService" as never, svc as never);
+      c.set("queueRepo" as never, {
+        listOpenObligations: () => [],
+        deliveryDrains: { brakes: { active: (rigId: string) => rigId === "rig-b-id" ? { reason: "allowance low", startedAt: "2026-12-01T10:00:00.000Z", untilAt: null, rigId } : null } },
+      } as never);
+      c.set("rigRepo" as never, { db } as never);
+      await next();
+    });
+    braked.route("/api/activity", activityRoutes);
+    const onB = await (await braked.request("/api/activity/parked?rig=rig-b")).json() as { brake?: Record<string, unknown> };
+    expect(onB.brake).toEqual({ reason: "allowance low", startedAt: "2026-12-01T10:00:00.000Z", untilAt: null });
+    const onA = await (await braked.request("/api/activity/parked?rig=rig-a")).json() as { brake?: unknown };
+    expect(onA.brake).toBeUndefined();
+  });
 });

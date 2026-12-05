@@ -79,7 +79,7 @@ export function parkedCommand(): Command {
         if (rig) params.set("rig", rig);
       }
       const qs = params.toString();
-      let data: { ok: boolean; error?: string; scope?: { rig: string; resolvedFrom: string }; seat?: SeatDiagnosis; rig?: { parked: boolean | "indeterminate"; reason: string; seats: SeatDiagnosis[]; scope?: { rig: string; resolvedFrom: string } } };
+      let data: { ok: boolean; error?: string; brake?: { reason: string; untilAt: string | null }; scope?: { rig: string; resolvedFrom: string }; seat?: SeatDiagnosis; rig?: { parked: boolean | "indeterminate"; reason: string; seats: SeatDiagnosis[]; scope?: { rig: string; resolvedFrom: string } } };
       try {
         const res = await client.get<typeof data>(`/api/activity/parked${qs ? `?${qs}` : ""}`);
         data = res.data;
@@ -97,6 +97,7 @@ export function parkedCommand(): Command {
         console.log(JSON.stringify(data));
         return;
       }
+      if (data.brake) console.log(`brake on: ${data.brake.reason}${data.brake.untilAt ? ` (ends ${data.brake.untilAt})` : ""}; nudges are held, rows stay pending`);
       if (data.seat) {
         if (data.scope) console.log(`scope: rig ${data.scope.rig} (from ${data.scope.resolvedFrom})`);
         renderSeat(data.seat);

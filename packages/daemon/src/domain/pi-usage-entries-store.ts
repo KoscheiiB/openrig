@@ -17,6 +17,9 @@ export function hasPiUsageChargesTable(db: Database): boolean {
   }
 }
 
+/** The `source` the context monitor stamps on a usage sample it derives from a Pi seat's persisted entries. */
+export const PI_USAGE_SAMPLE_SOURCE = "pi_usage_entries";
+
 export function hasPiUsageEntriesTable(db: Database): boolean {
   try {
     return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pi_usage_entries'").get();

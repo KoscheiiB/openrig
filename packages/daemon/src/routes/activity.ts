@@ -1378,6 +1378,7 @@ activityRoutes.get("/parked", (c) => {
         listOpenObligations: (destinationSession: string, limit: number) => Array<{ qitemId: string; state: "pending" | "in-progress" | "blocked"; summary: string | null; blockedOn?: string | null; updatedAt?: string | null }>;
         getParkWakeStatus: (qitemId: string) => import("../domain/queue-wake-repository.js").ParkWakeStatus | null;
         parkWakeServedByOwnReminder?: (qitemId: string) => boolean;
+        deliveryDrains?: { brakes: { active: (rigId: string) => { reason: string; startedAt: string; untilAt: string | null } | null } };
       }
     | undefined;
   const rigRepo = c.get("rigRepo" as never) as { db: import("better-sqlite3").Database } | undefined;
@@ -1437,6 +1438,10 @@ activityRoutes.get("/parked", (c) => {
     }, 404);
   }
 
+  // A rig under a brake holds its seats' nudges, so a seat owing work may be quiet on purpose (additive field, only while on).
+  const heldBy = queueRepo.deliveryDrains?.brakes.active(rigRow.id);
+  const brakeField = heldBy ? { brake: { reason: heldBy.reason, startedAt: heldBy.startedAt, untilAt: heldBy.untilAt } } : {};
+
   const seats = rigRepo.db.prepare(`
     SELECT n.id AS node_id, s.session_name AS session_name
     FROM nodes n
@@ -1461,6 +1466,7 @@ activityRoutes.get("/parked", (c) => {
       seat: diagnoseSeatParked(deps, { seatNodeId: match.node_id, sessionName: match.session_name }),
       scope,
       limit: PARKED_OBLIGATION_LIMIT,
+      ...brakeField,
     });
   }
   return c.json({
@@ -1469,6 +1475,7 @@ activityRoutes.get("/parked", (c) => {
       ...diagnoseRigParked(deps, seats.map((s) => ({ seatNodeId: s.node_id, sessionName: s.session_name }))),
       scope,
     },
+    ...brakeField,
   });
 });
 
