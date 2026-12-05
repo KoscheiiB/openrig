@@ -1820,6 +1820,49 @@ describe("rig queue CLI", () => {
     });
   });
 
+  describe("--remind: a row's own reminder schedule", () => {
+    const create = async (...extra: string[]) => {
+      const { deps, calls } = makeDeps({ routes: { "POST /api/queue/create": { status: 201, data: { qitemId: "q-remind-1" } } } });
+      const program = createProgram({ queueDeps: deps });
+      program.exitOverride();
+      await program.parseAsync(["node", "rig", "queue", "create", "--source", "dev@rig", "--destination", "person@external",
+        "--body", "choose", "--json", ...extra]);
+      return calls.find((c) => c.path === "/api/queue/create");
+    };
+
+    it("translates to a remind:<schedule> tag and composes with --tags", async () => {
+      const call = await create("--remind", "1h,3h,8h", "--tags", "mission:x");
+      expect((call!.body as { tags: string[] }).tags).toEqual(["remind:1h,3h,8h", "mission:x"]);
+    });
+
+    it("takes off", async () => {
+      expect(((await create("--remind", "off"))!.body as { tags: string[] }).tags).toEqual(["remind:off"]);
+    });
+
+    it("refuses a schedule it can't read, before anything is sent", async () => {
+      const { deps, calls } = makeDeps();
+      const program = createProgram({ queueDeps: deps });
+      program.exitOverride();
+      const createCommand = program.commands.find((command) => command.name() === "queue")!.commands.find((command) => command.name() === "create")!;
+      createCommand.exitOverride();
+      createCommand.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+      await expect(program.parseAsync(["node", "rig", "queue", "create", "--source", "dev@rig", "--destination", "person@external",
+        "--body", "choose", "--json", "--remind", "soon"])).rejects.toMatchObject({ code: "commander.invalidArgument" });
+      expect(calls).toHaveLength(0);
+    });
+  });
+
+  describe("--alert with --reply-to: a threaded update that mentions the person", () => {
+    it("sends the alert flag with the thread reference on an update", async () => {
+      const { deps, calls } = makeDeps({ routes: { "POST /api/queue/create": { status: 201, data: { qitemId: "q-threaded-alert-1" } } } });
+      const program = createProgram({ queueDeps: deps });
+      program.exitOverride();
+      await program.parseAsync(["node", "rig", "queue", "create", "--source", "dev@rig", "--destination", "person@external",
+        "--body", "done", "--human-intent", "update", "--reply-to", "q-root", "--alert", "--json"]);
+      expect(calls.find((c) => c.path === "/api/queue/create")!.body).toMatchObject({ humanIntent: "update", replyTo: "q-root", humanAlert: true });
+    });
+  });
+
   // OPR.0.4.3.16 — --gate <role> first-class flag stamps a gate:<role> tag,
   // the producer the idle-gate watchdog's centralized predicate reads.
   describe("OPR.0.4.3.16 — --gate <role> gate-predicate producer", () => {

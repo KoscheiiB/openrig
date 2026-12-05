@@ -13,7 +13,7 @@ import type {
   QueuePriority,
   QueueState,
 } from "../domain/queue-repository.js";
-import { QueueRepositoryError, newQitemId, deriveCrossHostSuccessorId, CROSS_HOST_SUCCESSOR_ID, stampSelfHostSuffix, classifyNudgeFailure, isTypedGateBlocker, isTerminalState, DEFAULT_RECENT_TRANSITIONS_LIMIT } from "../domain/queue-repository.js";
+import { QueueRepositoryError, newQitemId, deriveCrossHostSuccessorId, CROSS_HOST_SUCCESSOR_ID, stampSelfHostSuffix, classifyNudgeFailure, isTypedGateBlocker, isTerminalState, DEFAULT_RECENT_TRANSITIONS_LIMIT, detectTable } from "../domain/queue-repository.js";
 import type { QueueItem, QueueCreateInput } from "../domain/queue-repository.js";
 import { NO_TIMED_BACKSTOP } from "../domain/queue-waiting.js";
 import { parseSessionName, isHumanSeatSessionRef } from "../domain/session-name.js";
@@ -61,6 +61,14 @@ import { HUMAN_ALERT_TAG } from "../domain/gateway/human-registry.js";
 import type { HumanQuestion } from "../domain/human-questions.js";
 import { sharedChannelFor } from "../domain/gateway/participants.js";
 import { queryLimit, SQL_LIMIT_BOUND } from "./query-limit.js";
+import { delegateThread, isThreadDelegate, rootForRow, threadDelegationsFor, undelegateThread } from "../domain/gateway/slack/thread-delegation.js";
+import { ThreadSeatMap } from "../domain/gateway/slack/thread-seat-map.js";
+import { getOpenRigHome } from "../openrig-compat.js";
+import { REMIND_TAG_PREFIX } from "../domain/gateway/slack/human-reminder-schedule.js";
+import type { WatchdogJobsRepository } from "../domain/watchdog-jobs-repository.js";
+import { reconcileHumanReminderJob, reminderSummary } from "../domain/policies/human-reminder.js";
+import { ThreadStatusCards } from "../domain/gateway/slack/status-cards.js";
+import { statusCardsOn } from "../domain/gateway/slack/config.js";
 import { feedPerspective } from "../domain/feed-perspective.js";
 import { waitForQueueItem } from "../domain/queue-read-wait.js";
 import { exemptSlowOpRequest } from "../domain/slow-op-recorder.js";
@@ -290,6 +298,13 @@ export function queueRoutes(): Hono {
 
   function getRepo(c: { get: (key: string) => unknown }): QueueRepository {
     return c.get("queueRepo" as never) as QueueRepository;
+  }
+  /** A row that carries a `remind:` tag needs the reminder job registered; a failure to register it never fails the write. */
+  function armReminderJob(c: Context, tags: readonly string[] | null | undefined): void {
+    const jobsRepo = c.get("watchdogJobsRepo" as never) as WatchdogJobsRepository | undefined;
+    if (!jobsRepo || !tags?.some((tag) => tag.startsWith(REMIND_TAG_PREFIX))) return;
+    try { reconcileHumanReminderJob(jobsRepo, getRepo(c), getOpenRigHome(), (message) => console.warn(message)); }
+    catch (error) { console.warn(`[human-reminder] could not register the reminder job: ${(error as Error).message}`); }
   }
   /** Optional stream-application fence; ordinary queue calls have no new check. */
   function classificationRefusal(c: Context, actor: string, binding: unknown): Response | null {
@@ -1470,6 +1485,7 @@ export function queueRoutes(): Hono {
       }
       // Response metadata only: CLI row JSON and same-id retry behavior stay unchanged.
       if (created !== undefined) c.header("X-OpenRig-Queue-Created", created ? "1" : "0");
+      armReminderJob(c, item.tags);
       let responseItem = item;
       let parkWarning: Record<string, unknown> | undefined = item.parkWarning;
       let parkConfirmed = false;
@@ -2062,10 +2078,76 @@ export function queueRoutes(): Hono {
     try {
       // A conversation's key, from a caller it isn't kept from, adds nothing (and refuses nothing).
       const { item, added } = getRepo(c).addTags({ qitemId, actorSession, tags: keptConversationKeys(c, add as string[]), ...resolveQueueWriterIdentity(c, identity) });
+      armReminderJob(c, added);
       return c.json({ ...item, added });
     } catch (err) {
       return errorResponse(c, err);
     }
+  });
+
+  // POST /thread/delegate — the seat that owns a Slack thread lets another seat post human updates into it
+  // ({ qitemId, to }). The owner is the transport-derived sender; the delegation is recorded on the root's row.
+  app.post("/thread/delegate", async (c) => {
+    const body = await c.req.json<{ qitemId?: unknown; to?: unknown; actorSession?: string }>().catch(() => ({} as never));
+    const identity = requireSenderIdentity(c, { verb: "queue thread delegate", bodyClaim: body.actorSession });
+    if (!identity.ok) return identity.response;
+    if (typeof body.qitemId !== "string" || !body.qitemId || typeof body.to !== "string") {
+      return c.json({ error: "delegate_invalid", message: "qitemId and to are required; nothing was written" }, 400);
+    }
+    const repo = getRepo(c);
+    const result = delegateThread({ queueRepo: repo, threadMap: new ThreadSeatMap(repo.db), qitemId: body.qitemId, to: body.to, actor: identity.session });
+    if (!result.ok) return c.json({ error: result.error, message: result.message }, result.status);
+    return c.json({ qitemId: result.root.conversationId, threadTs: result.root.threadTs, channel: result.root.channel,
+      seat: result.delegation.seat, alreadyDelegated: result.alreadyDelegated });
+  });
+
+  // POST /thread/undelegate — the owner takes a delegation back ({ qitemId, from }), recorded on the root's row like the grant.
+  app.post("/thread/undelegate", async (c) => {
+    const body = await c.req.json<{ qitemId?: unknown; from?: unknown; actorSession?: string }>().catch(() => ({} as never));
+    const identity = requireSenderIdentity(c, { verb: "queue thread undelegate", bodyClaim: body.actorSession });
+    if (!identity.ok) return identity.response;
+    if (typeof body.qitemId !== "string" || !body.qitemId || typeof body.from !== "string") {
+      return c.json({ error: "delegate_invalid", message: "qitemId and from are required; nothing was written" }, 400);
+    }
+    const repo = getRepo(c);
+    const result = undelegateThread({ queueRepo: repo, threadMap: new ThreadSeatMap(repo.db), qitemId: body.qitemId, from: body.from, actor: identity.session });
+    if (!result.ok) return c.json({ error: result.error, message: result.message }, result.status);
+    return c.json({ qitemId: result.root.conversationId, threadTs: result.root.threadTs, channel: result.root.channel,
+      seat: result.delegation.seat, alreadyRevoked: result.alreadyRevoked });
+  });
+
+  // POST /status-card — the thread's status card. With status cards off for the connector, set the card's body ({ qitemId,
+  // body }): the gateway posts the card the first time and edits that message afterwards; this only records the latest body.
+  // With them on, OpenRig renders the card from the thread's rows and this sets (body) or removes (clear) the one note line
+  // the seat adds. The caller must own the thread or hold a delegation for it.
+  app.post("/status-card", async (c) => {
+    const body = await c.req.json<{ qitemId?: unknown; body?: unknown; clear?: unknown; actorSession?: string }>().catch(() => ({} as never));
+    const identity = requireSenderIdentity(c, { verb: "queue status-card", bodyClaim: body.actorSession });
+    if (!identity.ok) return identity.response;
+    const clear = body.clear === true;
+    const text = typeof body.body === "string" ? body.body : null;
+    if (typeof body.qitemId !== "string" || !body.qitemId || clear === (text !== null) || (text !== null && text.trim() === "")) {
+      return c.json({ error: "status_card_invalid", message: "qitemId and either a non-empty body or clear are required; nothing was written" }, 400);
+    }
+    const auto = statusCardsOn(getOpenRigHome());
+    if (clear && !auto) {
+      return c.json({ error: "status_cards_off", message: "Status cards are off, so there is no note to clear; turn them on with rig slack setup --status-cards on" }, 409);
+    }
+    const repo = getRepo(c);
+    const root = rootForRow(repo, new ThreadSeatMap(repo.db), body.qitemId);
+    if (!root) return c.json({ error: "thread_root_missing", message: `${body.qitemId} has no Slack thread` }, 409);
+    if (root.state === "closed") return c.json({ error: "thread_closed", message: `The thread of ${body.qitemId} is closed` }, 409);
+    if (root.seat !== identity.session && !isThreadDelegate(repo, root, identity.session)) {
+      return c.json({ error: "not_thread_owner", message: `Only the seat that owns the thread (${root.seat}) or a seat it delegated can set its status card` }, 403);
+    }
+    const cards = new ThreadStatusCards(repo.db);
+    const reply = { qitemId: root.conversationId, threadTs: root.threadTs, channel: root.channel };
+    if (auto) {
+      const { card, changed } = cards.setNote(root, clear ? null : text!.trim());
+      return c.json({ ...reply, cardTs: card?.cardTs ?? null, state: !changed ? "unchanged" : clear ? "note-cleared" : "note-set" });
+    }
+    const { card, changed } = cards.request(root, text!);
+    return c.json({ ...reply, cardTs: card.cardTs, state: !changed ? "unchanged" : card.cardTs ? "edit-queued" : "post-queued" });
   });
 
   // POST /:qitemId/clear-timer — #1933 follow-up: clear a held row's own park-generated timer while the row stays held.
@@ -2936,8 +3018,18 @@ export function queueRoutes(): Hono {
     const lateAnswer = repo.lateAnswerStatus(item);
     const notes = repo.notesSinceClaim(item);
     const transfer = repo.transferFence(qitemId);
+    const threadRoot = detectTable(repo.db, "thread_seat_map") ? new ThreadSeatMap(repo.db).resolveByConversation(qitemId) : null;
+    const humanReminders = isAttentionItem(item) ? reminderSummary(repo, getOpenRigHome(), item) : null;
+    const statusCard = threadRoot && detectTable(repo.db, "thread_status_cards")
+      ? new ThreadStatusCards(repo.db).get(threadRoot.channel, threadRoot.threadTs) : null;
+    const threadDelegates = threadRoot ? threadDelegationsFor(repo, threadRoot).map((d) => ({ seat: d.seat, by: d.by })) : [];
     return c.json({
       ...item,
+      ...(threadDelegates.length > 0 ? { threadDelegates } : {}),
+      ...(humanReminders ? { humanReminders } : {}),
+      ...(statusCard ? { statusCard: { cardTs: statusCard.cardTs, requestedAt: statusCard.requestedAt, postedAt: statusCard.postedAt,
+        pending: statusCard.postedBody !== statusCard.body, lastError: statusCard.lastError,
+        ...(statusCard.note ? { note: statusCard.note } : {}), ...(statusCard.reaction ? { reaction: statusCard.reaction } : {}) } } : {}),
       ...(elsewhere ? { advisories: [{ code: "qitem_id_reassigned", message: `This row is other work here. ${sender}'s item ${qitemId} ${where}.` }], senderLocalQitemId: elsewhere } : {}),
       ...(ambiguous ? { advisories: [{ code: "sender_item_ambiguous", message: `${sender} has two items under ${qitemId} here (a local create and a relayed one): ${ambiguous.join(" and ")}. This row may be either; read each by its id.` }], senderLocalQitemIds: ambiguous } : {}),
       ...(transfer ? { transfer } : {}),

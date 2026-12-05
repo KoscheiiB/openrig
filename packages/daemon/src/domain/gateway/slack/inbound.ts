@@ -1117,7 +1117,7 @@ export interface SocketEnvelope {
   envelope_id?: string;
   type?: string;
   reason?: string;
-  payload?: { event?: SlackEvent; api_app_id?: string } & SlackBlockActions;
+  payload?: { event?: SlackEvent; api_app_id?: string; authorizations?: Array<{ user_id?: string; is_bot?: boolean }> } & SlackBlockActions;
 }
 
 /**
@@ -1151,6 +1151,10 @@ export async function handleEnvelope(
   const ev = { ...env.payload?.event, recoveredAfterGap: undefined, recoveredThreadReply: undefined, receivingAppId: env.payload?.api_app_id, botAdmitted: undefined };
   // A bot's post in the bot inbox; every other bot post stays dropped by ingestDecision.
   if (ev.bot_id && router.hearsBotsIn(ev.channel)) return router.routeBot(ev);
+  if ((ev.type === "reaction_added" || ev.type === "reaction_removed") && ev.user
+    && env.payload?.authorizations?.some((a) => a.is_bot && a.user_id === ev.user)) {
+    return { status: "ignored", reason: "own-reaction" };
+  }
   const decision = ingestDecision(ev);
   if (!decision.ingest) {
     // P28: name the branch that FIRED and the conversation it came from. Privacy rail — a channel

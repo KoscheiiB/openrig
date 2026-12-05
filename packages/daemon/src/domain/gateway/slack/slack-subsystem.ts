@@ -21,7 +21,7 @@ import { buildInProcessWire, type GatewayWire, type SubsystemDeliverFn } from ".
 import { DispatchBuffer } from "../dispatch-buffer.js";
 import { downloadPrivateFile, isSlackHost, lookupBotApp, postChatMessage } from "./slack-api.js";
 import { botInboxProblems } from "./bot-inbox.js";
-import { effectiveInboundDestination, inboundDestinationNote, loadConfig } from "./config.js";
+import { effectiveInboundDestination, inboundDestinationNote, loadConfig, statusCardsOn } from "./config.js";
 import { resolveDefaultReceiver } from "../../default-receiver.js";
 import { resolveSecret } from "./secrets.js";
 import { SeenStore, DeadLetterStore, InboundReceiptStore, slackMicros } from "./state-store.js";
@@ -32,7 +32,10 @@ import { SlackNoticeContentDedup } from "./notice-content-dedup.js";
 import { abortableSleep, POSSIBLY_POSTED_CLASS, subsystemSlackDeliver } from "./slack-delivery.js";
 import { InboundRouter, SLACK_THREAD_ROOT_TAG, handleEnvelope, type SocketEnvelope, type SlackEvent, type SlackBlockActions, type InboundFilePort, type InboundFileResult, type StoredInboundFile, type FailedInboundFile } from "./inbound.js";
 import { makeInboundSenderResolver, type RegistrySurface } from "./inbound-admission.js";
-import { ThreadSeatMap, formatPostedStamp } from "./thread-seat-map.js";
+import { ThreadSeatMap, formatPostedStamp, type ThreadMapping } from "./thread-seat-map.js";
+import { isThreadDelegate, walkToRoot } from "./thread-delegation.js";
+import { formatReminderPosted, noteReminderSkipped, reminderMayPost } from "../../policies/human-reminder.js";
+import { StatusCardFlusher } from "./status-cards.js";
 import { makeThreadReader, makeThreadRouteResolver } from "./thread-routing.js";
 import { resolveInboundChannelDestination, resolveOutboundChannel, unsupportedChannelMapFields } from "./channel-map.js";
 import { resolveRigRepresentative } from "../../queue-owner.js";
@@ -46,7 +49,7 @@ import { HUMAN_ALERT_TAG, loadHumanRegistry, resolveSlackHandle } from "../human
 import { sharedChannelAddresses, sharedChannelFor } from "../participants.js";
 import { hasLiveHumanGate, isBlockerLive, type QueueRepository } from "../../queue-repository.js";
 import { humanAnswerText } from "../../human-questions.js";
-import { formatReplyToChoice, formatArrivalThread, formatReplyToThreadMissing, REPLY_TO_CHOICE_ACTOR, REPLY_TO_CHAIN_LIMIT, type ReplyToChoice } from "../../reply-to-choice.js";
+import { formatReplyToChoice, formatArrivalThread, formatReplyToThreadMissing, REPLY_TO_CHOICE_ACTOR, DAEMON_NOTE_ACTOR, REPLY_TO_CHAIN_LIMIT, type ReplyToChoice } from "../../reply-to-choice.js";
 import { parseSessionName } from "../../session-name.js";
 import type { FetchImpl } from "./slack-api.js";
 import {
@@ -92,6 +95,8 @@ export interface SlackWireOpts {
   /** The host registry a hub forwards by (default: this home's hosts.yaml). */
   loadHostRegistry?: () => HostRegistryLoadResult;
   outboundIntervalMs?: number;
+  /** The clock quiet hours are read on (tests); the real time by default. */
+  now?: () => Date;
   inboundRetryIntervalMs?: number;
   inboundMaxConnects?: number;
   registry?: RegistrySurface;
@@ -355,6 +360,7 @@ export function selfMachineLabel(displayName: Pick<ResolvedSetting, "value" | "s
  *  configuration — that is an honest inert wire, not a boot failure. */
 export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   const log = opts.log ?? (() => {});
+  const now = opts.now ?? (() => new Date());
   const cfg = loadConfig(opts.home);
   const ignored = unsupportedChannelMapFields(cfg);
   if (ignored.length) log(`slack channel map: IGNORING unsupported field(s) ${ignored.join(", ")} (written by a newer OpenRig?); \`rig slack status\` names them`);
@@ -442,6 +448,12 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   // `pastUnreadableQuiet`, a routine ask that would post is decided from the person's other settings, with no mention
   // (quiet hours would have muted one), and `quietUnreadable` says why, for the post to say so. Quiet hours never change
   // an escalation, or an ask that posts nothing. Without it (a relay, which can't show that line) the read throws.
+  // A decision or alert can mention the person; an update can only when it is marked alert-worthy and posts in the thread it
+  // names. One that falls back to a new top-level message is an ordinary update. The recorded thread choice decides once it
+  // exists; before that it is derived the way the post will derive it.
+  const alertCapable = (p: OutboundPostPayload): boolean =>
+    p.humanIntent !== "update" || (p.replyTo != null && (p.tags ?? []).includes(HUMAN_ALERT_TAG)
+      && (opts.queueRepo.replyToChoiceFor(p.qitemId) ?? deriveReplyToChoice(p, personRootChannel(p) ?? channelFor(p))).kind === "thread");
   const decideForPayload = (p: OutboundPostPayload, { pastUnreadableQuiet }: { pastUnreadableQuiet: boolean }):
     (DeliveryDecision & { quietUnreadable?: string }) | null => {
     const local = (p.destinationSession ?? "").split("@")[0] ?? "";
@@ -450,11 +462,11 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     if (!reg.ok) return null;
     const human = reg.entities.find((e) => e.entityId === local);
     if (!human) return null;
-    const escalation = p.humanIntent !== "update" && isEscalationClass(p.tags);
+    const escalation = alertCapable(p) && isEscalationClass(p.tags);
     let quiet: ReturnType<typeof quietHoldFor>;
     let quietUnreadable: string | undefined;
     try {
-      quiet = quietHoldFor(opts.queueRepo.db, human.entityId, new Date());
+      quiet = quietHoldFor(opts.queueRepo.db, human.entityId, now());
     } catch (error) {
       if (!pastUnreadableQuiet) throw error;
       quiet = null;
@@ -463,7 +475,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     const decision = decideDelivery({
       level: p.ownerNotificationLevel ?? null,
       escalation,
-      alerted: p.humanIntent !== "update" && (p.tags ?? []).includes(HUMAN_ALERT_TAG),
+      alerted: alertCapable(p) && (p.tags ?? []).includes(HUMAN_ALERT_TAG),
       human: {
         entityId: human.entityId,
         deliveryClass: human.prefs.deliveryClass,
@@ -491,6 +503,9 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   // A post to a registered shared channel goes to that channel (0.7.3); a reply there already follows its root's channel.
   const channelFor = (p: OutboundPostPayload): string =>
     sharedChannelFor(p.destinationSession, opts.home)?.channelId ?? resolveOutboundChannel(cfg, p.sourceSession) ?? cfg.channel!;
+  // With a channel map, a root in another channel than this attempt's can't carry the post. Without one it is used as it is.
+  const rootInChannel = (root: ThreadMapping | null, channel: string): ThreadMapping | null =>
+    root && !(cfg.channelMap?.length && root.channel !== channel) ? root : null;
 
   // OPR.0.5.6.14 — a failed post writes the transport-failed ledger transition so the
   // undelivered surface (and --verify) can name the gateway's error instead of guessing
@@ -601,8 +616,9 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   const MAX_REPLY_TO_CHAIN = REPLY_TO_CHAIN_LIMIT;
   // The root's seat answers in its own thread, and so does the seat its replies reach: for a root OpenRig's machinery
   // posted, that is the channel's reader, so the seat that got the person's reply can answer there.
-  const ownsRoot = (root: { seat: string; channel: string }, sender: string): boolean =>
-    root.seat === sender || threadReader(root.seat, root.channel) === sender;
+  // A seat the root's owner delegated the thread to (thread-delegation.ts) posts there too.
+  const ownsRoot = (root: ThreadMapping, sender: string): boolean =>
+    root.seat === sender || threadReader(root.seat, root.channel) === sender || isThreadDelegate(opts.queueRepo, root, sender);
   const deriveReplyToChoice = (p: OutboundPostPayload, channel: string): ReplyToChoice => {
     let item = p.replyTo ? opts.queueRepo.getById(p.replyTo) : null;
     for (let depth = 0; item && depth < MAX_REPLY_TO_CHAIN; depth++) {
@@ -644,19 +660,14 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   // reply that will thread there takes that channel: one that fails the root's checks (another seat, another
   // person, a closed root, a live gate) posts top-level in the replying seat's own channel, as before.
   const personRootChannel = (p: OutboundPostPayload): string | null => {
-    let item = p.replyTo ? opts.queueRepo.getById(p.replyTo) : null;
-    let lastItem = item;
-    for (let depth = 0; item && depth < MAX_REPLY_TO_CHAIN; depth++) {
-      const root = threadMap.resolveByConversation(item.qitemId);
-      if (root) {
-        if (!item.tags?.includes(SLACK_THREAD_ROOT_TAG)) return null;
-        return deriveReplyToChoice(p, root.channel).kind === "thread" ? root.channel : null;
-      }
-      lastItem = item;
-      item = item.replyTo ? opts.queueRepo.getById(item.replyTo) : null;
+    if (!p.replyTo) return null;
+    const walk = walkToRoot(opts.queueRepo, threadMap, p.replyTo);
+    if (walk.root) {
+      if (!walk.last?.tags?.includes(SLACK_THREAD_ROOT_TAG)) return null;
+      return deriveReplyToChoice(p, walk.root.channel).kind === "thread" ? walk.root.channel : null;
     }
     // #2990: A reply in a superseded person-owned root uses that root's channel when a channel map would otherwise move it.
-    const arrival = !item && lastItem ? opts.queueRepo.arrivalThreadFor(lastItem.qitemId) : null;
+    const arrival = walk.complete && walk.last ? opts.queueRepo.arrivalThreadFor(walk.last.qitemId) : null;
     const root = arrival ? threadMap.resolveByThread(arrival.threadTs, arrival.channel) : null;
     const owner = root ? opts.queueRepo.getById(root.conversationId) : null;
     if (root && owner?.tags?.includes(SLACK_THREAD_ROOT_TAG) && deriveReplyToChoice(p, root.channel).kind === "thread") return root.channel;
@@ -740,6 +751,8 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
             p.sourceSession ?? "",
             p.qitemId,
           );
+          // A timed reminder belongs to its ask's own root, shared with an update or not; the engine refuses one with no usable root before it gets here.
+          if (p.humanReminder) return rootInChannel(own, channel)?.threadTs;
           // #96: once an update shares this root, a new decision from its owner starts a fresh
           // root instead, so the decision never lands in a thread a reader took as FYI-only.
           // A choice naming this root's channel shares it. One naming no channel shares it when its update
@@ -757,16 +770,16 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
           // remapped since this item's root was posted) cannot carry this post, so a fresh root
           // opens in this attempt's channel. Without a map the root is reused as it always was,
           // whatever channel it was posted in.
-          if (own && cfg.channelMap?.length && own.channel !== channel) return undefined;
-          return own?.threadTs;
+          return rootInChannel(own, channel)?.threadTs;
         },
         // S14: posting and interruption are separate threshold dials over one vocabulary.
         resolveMentionUserId: (p) => {
-          if (p.humanIntent === "update") return undefined;
+          if (!alertCapable(p)) return undefined;
           // OPR.0.5.6.1: the engine's decided loudness is the mention rule for
           // registered humans; the dial pair remains only for the null degrade.
           if ((p as { deliveryDigestPost?: boolean }).deliveryDigestPost) return undefined; // notify-class aggregate, never a mention
           if ((p as { quietRelease?: boolean }).quietRelease) return undefined; // releasing a quiet hold: posted, never a mention
+          if (p.humanReminder) return undefined; // a timed reminder never mentions
           const fire = (p as { deliveryDeferralFire?: boolean }).deliveryDeferralFire === true;
           // At post time the decision was just made; if it can't be re-read now, no mention. Quiet hours that can't be read
           // never mention a routine ask (the decision says so).
@@ -846,6 +859,11 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
         },
         onTransportFailed: recordTransportFailed,
         onPosted: (p, messageTs, threadTs) => {
+          if (p.humanReminder) {
+            opts.queueRepo.update({ qitemId: p.qitemId, actorSession: DAEMON_NOTE_ACTOR,
+              transitionNote: formatReminderPosted({ notificationKey: p.notificationKey ?? p.qitemId, ordinal: p.humanReminder.ordinal, messageTs, threadTs: threadTs ?? messageTs }) });
+            return;
+          }
           const root = threadMap.resolveByConversation(p.qitemId);
           if (root) noticeDedup.posted(p, messageTs, root.channel, threadTs);
           // v3 digest branch: transport truth first — every member receipt is
@@ -1068,7 +1086,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     let quiet: ReturnType<typeof quietHoldFor>;
     let quietUnreadable: string | undefined;
     try {
-      quiet = recipient ? quietHoldFor(opts.queueRepo.db, recipient, new Date()) : null;
+      quiet = recipient ? quietHoldFor(opts.queueRepo.db, recipient, now()) : null;
     } catch (error) {
       if (relay) {
         // A relay's attempted digest (it may be in Slack) is retained: acked, the next flush would mint the ask again
@@ -1156,6 +1174,25 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     // A digest post is an already-decided aggregate — never re-consulted
     // (member decisions were recorded at containment; receipts land in onPosted).
     if ((p as { deliveryDigestPost?: boolean }).deliveryDigestPost) return deliverDigestPost(decision, p);
+    // A timed reminder posts only as the short reminder in its ask's own thread, and only while the row is still waiting
+    // on the person and quiet hours are off: checked here, at post time, since it can wait in the buffer. Not posted, it is
+    // acked; the reminder job dispatches the next one when it is due.
+    if (p.humanReminder) {
+      const own = threadMap.resolveOpenForConversation(p.destinationSession ?? "", p.sourceSession ?? "", p.qitemId);
+      const key = p.notificationKey ?? p.qitemId;
+      const unsupported = relay ? "relay-connector" : own && !rootInChannel(own, channelFor(p)) ? "thread-in-another-channel" : null;
+      if (unsupported) {
+        try { noteReminderSkipped(opts.queueRepo, { qitemId: p.qitemId, notificationKey: key, ordinal: p.humanReminder.ordinal, reason: unsupported }); }
+        catch (receiptError) { log(`reminder-skipped receipt write FAILED for ${p.qitemId}: ${(receiptError as Error).message}`); }
+      }
+      if (unsupported || !own || !reminderMayPost(opts.queueRepo, p, now())) {
+        releaseRef(p.qitemId);
+        return { ok: true as const };
+      }
+      const settled = await resolveEarlierAttempt(decision);
+      if (settled) return settled;
+      return targetDeliver(decision);
+    }
     // Releasing an ask held for quiet hours: it posts as itself, never re-consulted (that would digest C and D again). A
     // receipt means it already did. A release can wait in the buffer (and be replayed after a restart), so it is
     // re-checked here, at post time, against the recipient's quiet, the row and the posting threshold as they are now.
@@ -1413,6 +1450,11 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   if (settlement) {
     starts.push(() => settlement.start());
     stops.push(() => settlement.stop());
+  }
+  const statusCards = outboundReady ? new StatusCardFlusher({ db: opts.queueRepo.db, token: bot!, fetchImpl: opts.fetchImpl, log, auto: () => statusCardsOn(opts.home) }) : null;
+  if (statusCards) {
+    starts.push(() => statusCards.start());
+    stops.push(() => statusCards.stop());
   }
   let inboundHandle: SocketInboundHandle | undefined;
   let recovery: SlackRecovery | undefined;

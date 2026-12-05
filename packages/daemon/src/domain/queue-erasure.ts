@@ -348,6 +348,7 @@ function deleteRows(st: Statements, ids: string[], nowIso: string, reason: strin
   if (st.hasTable("queue_park_wake_retirements")) st.get(`DELETE FROM queue_park_wake_retirements WHERE qitem_id IN ${IDS}`).run(params);
   st.get(`DELETE FROM queue_transitions WHERE qitem_id IN ${IDS}`).run(params);
   st.get(`DELETE FROM queue_transitions_archive WHERE qitem_id IN ${IDS}`).run(params);
+  if (st.hasTable("thread_status_cards")) st.get(`DELETE FROM thread_status_cards WHERE conversation_id IN ${IDS}`).run(params);
   st.get(`DELETE FROM queue_items WHERE qitem_id IN ${IDS}`).run(params);
   // The daemon recorded as a deleted row's sender (#3269) goes with the row; only the id is kept.
   if (st.hasTable("queue_item_origins")) st.get(`DELETE FROM queue_item_origins WHERE qitem_id IN ${IDS}`).run(params);
@@ -1321,6 +1322,7 @@ const RIG_RECORDS: Array<{ table: string; where: string; byRigId: boolean }> = [
     where: `delivery_target_session IN ${MEMBERS} OR job_id IN (SELECT job_id FROM watchdog_jobs WHERE target_session IN ${MEMBERS})`, byRigId: false },
   { table: "watchdog_jobs", where: `target_session IN ${MEMBERS}`, byRigId: false },
   { table: "stream_subscriptions", where: `reader_session IN ${MEMBERS}`, byRigId: false },
+  { table: "thread_status_cards", where: `EXISTS (SELECT 1 FROM thread_seat_map t WHERE t.channel = thread_status_cards.channel AND t.thread_ts = thread_status_cards.thread_ts AND t.seat IN ${MEMBERS})`, byRigId: false },
   { table: "thread_seat_map", where: `seat IN ${MEMBERS}`, byRigId: false },
   { table: "thread_part_map", where: `seat IN ${MEMBERS}`, byRigId: false },
 ];

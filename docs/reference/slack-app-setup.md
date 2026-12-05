@@ -154,6 +154,14 @@ Human-row posts suppress link and media previews by default. Run `rig slack setu
 allow Slack previews, or `rig slack setup --unfurl off` to suppress them again. The selection reaches
 the running connector on its next rewire or daemon restart; it does not remove already posted previews.
 
+A question that has gone unanswered can be reminded about. Run `rig slack setup --human-reminders 1h,3h,8h`
+and each posted ask still waiting on a person gets a short reminder in its own thread after 1 hour, then 3 hours
+after that, then 8 hours after that, and then no more; `--human-reminders off` turns it off. A row can set its own
+schedule with `rig queue create --remind 30m,2h` (or `--remind off`), which overrides the rig's. A reminder never
+starts a new top-level message, never posts while the person's quiet hours are on (it goes out when they end, if it
+is still due), and stops when the row is answered or closed. `rig queue show` reports how many were sent. With no
+setting and no `--remind`, nothing is reminded.
+
 A local image, video or PDF named as an item's evidence is uploaded into the post's thread. When a connected
 assistant whose grant may read only some shared roots names the file (a non-owner `rig mcp token` or grant-service
 grant), it's uploaded only from inside those roots, checked when the file is read, including where a link in a root
@@ -207,7 +215,14 @@ part of OpenRig.
 
 Every ask to a person posts to Slack by default: that's their Slack subscription's `every-ask` preset. A person who wants
 Slack for urgent asks only sets `rig gateway human set <id> slack-subscription urgent-only`: then only an ask marked
-`--alert` posts, and the rest wait on Steering and the TUI. An ask marked `--alert` stands out either way (an interrupt with a mention). By default every post goes to the one channel from `rig slack setup --channel`.
+`--alert` posts, and the rest wait on Steering and the TUI. An ask marked `--alert` stands out either way (an interrupt with a mention).
+
+To be mentioned only on decisions and alerts, set the person's delivery class to A
+(`rig gateway human set <id> delivery-class A`) and leave `minimumLevelThatInterrupts` at its default, `ALERT`.
+A decision is level ALERT, so it mentions; an update is level NOTICE, so it posts without a mention. Focus and away
+do not mute class A; only `off` and quiet hours do. There is no separate setting for this.
+
+By default every post goes to the one channel from `rig slack setup --channel`.
 To follow each rig separately, post a rig's items, or a single seat's, to its own channel:
 
 ```bash
@@ -229,6 +244,18 @@ channels the bot token can see, with their ids ([Writing a daemon client](daemon
   next post opens a new thread in the seat's current channel, and `--reply-to` records the
   fallback as `root-other-channel`. With no map, threads behave exactly as before: an item's
   next notification reuses its open thread in whatever channel that thread was posted in.
+  The seat that owns a thread can let another seat post updates into it with
+  `rig queue thread delegate <row> --to <seat>` and take that back with
+  `rig queue thread undelegate <row> --from <seat>`; replies the person types still reach the owner.
+  `rig queue status-card <row> --body-file <file>` keeps one status message in the thread, posted once
+  and edited in place afterwards. With `rig slack setup --status-cards on` (off by default) OpenRig writes
+  that message itself from the thread's rows: the root row, rows that reply to it, and rows tagged
+  `thread:<root row id>`. It refreshes the message when a row changes (at most one edit every few seconds
+  per card), `rig queue status-card <row> --body <text>` then sets one note line on it and `--clear`
+  removes the line, and the root message carries a raised-hand reaction while a row waits on the person
+  and a check mark once every row is done. Reactions need the `reactions:write` bot scope, which the
+  default manifest does not request: add it under **OAuth & Permissions** and reinstall the app to get them.
+  Without it the reactions are skipped, with one line in the daemon log, and the card still updates.
 - **Changing the map.** A change applies to new posts. A post already in flight (one being
   retried after a failure or an unconfirmed send) finishes in the channel and thread it started
   in, and its retry checks that channel first so it is not posted twice. This includes adding

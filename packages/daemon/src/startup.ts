@@ -3065,6 +3065,17 @@ export async function createDaemon(opts?: DaemonOptions): Promise<DaemonResult> 
             return fn(op, ref, payload, opts);
           },
         }),
+        // A pending human row's timed reminders, through the same gateway.
+        (await import("./domain/policies/human-reminder.js")).makeHumanReminderPolicy({
+          queueRepo: queueRepoInstance,
+          registry: { loadHumanRegistry: (home: string) => loadHumanRegistryForDelivery(home) },
+          home: OPENRIG_HOME,
+          dispatch: (op: string, ref: string, payload: unknown, opts?: { decisionId?: string }) => {
+            const fn = lateGatewayDispatch.fn;
+            if (!fn) return { ok: false, error: "gateway not yet active" };
+            return fn(op, ref, payload, opts);
+          },
+        }),
         // A person's mode ends at the scheduled end they chose, on the same clock.
         (await import("./domain/policies/mode-scheduled-end.js")).makeModeScheduledEndPolicy({
           db,
@@ -3248,6 +3259,9 @@ export async function createDaemon(opts?: DaemonOptions): Promise<DaemonResult> 
       };
       ensureDigestJob("4h", 4 * 60 * 60);
       ensureDigestJob("daily", 24 * 60 * 60);
+      // Timed reminders for pending human rows: registered only while a schedule or a tagged row asks for them.
+      (await import("./domain/policies/human-reminder.js")).reconcileHumanReminderJob(
+        watchdogJobsRepoInstance, queueRepoInstance, OPENRIG_HOME, (message) => console.warn(message));
     }
 
     // B8 / slice-07 A3 — the MODEL-DIVERGENCE MONITOR: cause-agnostic effective-vs-pinned

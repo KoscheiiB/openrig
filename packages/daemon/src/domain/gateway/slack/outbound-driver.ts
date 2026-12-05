@@ -39,6 +39,9 @@ export interface OutboundPostPayload {
   closedNotice?: { by: string; at: string; resolution: string | null } | null;
   /** #4400: the same unanswered question asked again: a short reminder with its answer path (QitemLike.reminder). */
   reminder?: { askedAt: string } | null;
+  /** A timed reminder for a pending ask (policies/human-reminder.ts): which step of the schedule. Posted only in the ask's
+   *  own thread and re-checked at post time. */
+  humanReminder?: { ordinal: number } | null;
   summary?: string | null;
   body?: string | null;
   destinationSession?: string | null;

@@ -13,6 +13,7 @@ import { BASELINE_REQUIRED_SCOPES } from "./capabilities.js";
 import { unsupportedChannelMapFields, validateChannelMap, type ChannelMapEntry } from "./channel-map.js";
 import { botInboxProblems, type BotInboxConfig } from "./bot-inbox.js";
 import { forwardChannelProblems, type ForwardChannel } from "./forwarding.js";
+import { MAX_REMINDERS, formatReminderSchedule } from "./human-reminder-schedule.js";
 import { describeDefaultReceiver, type DefaultReceiver } from "../../default-receiver.js";
 
 export interface SlackConnectorConfig {
@@ -63,6 +64,14 @@ export interface SlackConnectorConfig {
   reactions?: SlackReactionsMode;
   /** Link and media previews on human-row posts; absent defaults to off. */
   unfurl?: "on" | "off";
+  /** One status card per thread that OpenRig renders from the thread's rows; absent defaults to off (the seat sets the card). */
+  statusCards?: "on" | "off";
+  /**
+   * Reminders for a human row still waiting for its answer: the minutes between the post and the first reminder, and
+   * between each one after it; the count of steps is the cap. Absent = no reminders. A row's `remind:` tag overrides it.
+   * Not in DEFAULT_CONFIG, like `channelMap`.
+   */
+  humanReminders?: { backoffMinutes: number[] };
 }
 
 export const SLACK_REACTIONS_MODES = ["route", "off"] as const;
@@ -124,6 +133,14 @@ function validateConfig(cfg: SlackConnectorConfig, opts: { reading?: boolean } =
   if (!opts.reading && cfg.unfurl !== undefined && cfg.unfurl !== "on" && cfg.unfurl !== "off") {
     throw new Error(`unfurl must be on or off (got ${String(cfg.unfurl)})`);
   }
+  if (!opts.reading && cfg.statusCards !== undefined && cfg.statusCards !== "on" && cfg.statusCards !== "off") {
+    throw new Error(`statusCards must be on or off (got ${String(cfg.statusCards)})`);
+  }
+  const steps = cfg.humanReminders?.backoffMinutes;
+  if (!opts.reading && cfg.humanReminders !== undefined && !(Array.isArray(steps) && steps.length >= 1 && steps.length <= MAX_REMINDERS
+    && steps.every((n) => Number.isInteger(n) && n >= 1))) {
+    throw new Error(`humanReminders.backoffMinutes must be 1 to ${MAX_REMINDERS} whole numbers of minutes`);
+  }
 }
 
 export function configPathFor(home?: string): string {
@@ -142,6 +159,11 @@ export function loadConfig(home?: string): SlackConnectorConfig {
   const cfg = { ...DEFAULT_CONFIG, ...supported };
   validateConfig(cfg, { reading: true });
   return cfg;
+}
+
+export function statusCardsOn(home?: string): boolean {
+  try { return loadConfig(home).statusCards === "on"; }
+  catch { return false; }
 }
 
 export function saveConfig(cfg: SlackConnectorConfig, home?: string): string {
@@ -182,10 +204,19 @@ export function staticReadiness(cfg: SlackConnectorConfig, hasBotToken: boolean,
       detail: cfg.inboundDestination === INHERIT_INBOUND_DESTINATION ? `${INHERIT_INBOUND_DESTINATION} (the host's default receiving agent)` : cfg.inboundDestination },
     { ok: cfg.enabled, label: "enabled", detail: cfg.enabled ? "yes" : "no (run `rig slack enable`)" },
     { ok: true, label: "human-row previews", detail: cfg.unfurl === "on" ? "on" : "off" },
+    { ok: true, label: "status cards", detail: cfg.statusCards === "on" ? "on" : "off" },
+    ...humanRemindersReadiness(cfg),
     ...channelMapReadiness(cfg),
     ...botInboxReadiness(cfg),
     ...forwardReadiness(cfg),
   ];
+}
+
+/** One row only when reminders are set: the waits, and that a reminder never posts inside quiet hours. */
+function humanRemindersReadiness(cfg: SlackConnectorConfig): ReadinessItem[] {
+  const steps = cfg.humanReminders?.backoffMinutes;
+  if (!steps?.length) return [];
+  return [{ ok: true, label: "human-reminders", detail: `${steps.length} reminder(s) at ${formatReminderSchedule(steps)} after a pending human ask is posted, then none; never inside quiet hours` }];
 }
 
 /** One row only when a bot inbox is set: what it delivers, or why it is off. */

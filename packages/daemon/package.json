@@ -109,6 +109,10 @@
       "types": "./dist/codex-auth-surface.d.ts",
       "import": "./dist/codex-auth-surface.js"
     },
+    "./human-reminder-schedule": {
+      "types": "./dist/human-reminder-schedule-surface.d.ts",
+      "import": "./dist/human-reminder-schedule-surface.js"
+    },
     "./conversation-key": {
       "types": "./dist/conversation-key-surface.d.ts",
       "import": "./dist/conversation-key-surface.js"

@@ -23,6 +23,14 @@ describe("Slice-11 config — first-class + honest unconfigured (item 5)", () =>
     expect(loadConfig(home).unfurl).toBe("on");
   });
 
+  it("keeps status cards off by default and accepts an explicit choice", () => {
+    expect(staticReadiness(loadConfig(home), true, true).find(r => r.label === "status cards")?.detail).toBe("off");
+    saveConfig({ ...DEFAULT_CONFIG, statusCards: "on" }, home);
+    expect(staticReadiness(loadConfig(home), true, true).find(r => r.label === "status cards")?.detail).toBe("on");
+    expect(() => saveConfig({ ...DEFAULT_CONFIG, statusCards: "bad" } as never, home)).toThrow(/statusCards must be on or off/);
+    expect(loadConfig(home).statusCards).toBe("on");
+  });
+
   it("loadConfig returns defaults when absent (no throw); inbound-dest first-class default", () => {
     expect(configFileExists(home)).toBe(false);
     const cfg = loadConfig(home);

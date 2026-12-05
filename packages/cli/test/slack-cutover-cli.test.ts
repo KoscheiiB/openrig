@@ -135,6 +135,44 @@ describe("S10 CLI cutover — config surfaces survive on the daemon-homed module
     expect(logs.join("\n")).toContain("on");
   });
 
+  it("saves and reports the status card choice", async () => {
+    const home = mkdtempSync(join(tmpdir(), "slack-status-cards-"));
+    homes.push(home);
+    const logs: string[] = [];
+    const deps: SlackDeps = { home, log: message => logs.push(message), clientFactory: () => ({ get: async () => { throw new Error("offline"); } }) };
+    await run(slackCommand(deps), ["setup", "--status-cards", "on"]);
+    expect(JSON.parse(readFileSync(join(home, "slack-connector.json"), "utf8")).statusCards).toBe("on");
+    logs.length = 0;
+    await run(slackCommand(deps), ["status"]);
+    expect(logs.join("\n")).toContain("status cards");
+  });
+
+  it("saves, shows and clears the human reminder schedule, and refuses one it can't read", async () => {
+    const home = mkdtempSync(join(tmpdir(), "slack-reminders-"));
+    homes.push(home);
+    const logs: string[] = [];
+    const posted: string[] = [];
+    const deps: SlackDeps = { home, log: message => logs.push(message), clientFactory: () => ({
+      get: async () => { throw new Error("offline"); },
+      post: async (path: string) => { posted.push(path); return { status: 200, data: {} } as never; },
+    }) };
+    const saved = () => JSON.parse(readFileSync(join(home, "slack-connector.json"), "utf8"));
+    await run(slackCommand(deps), ["setup", "--human-reminders", "1h,3h,8h"]);
+    expect(saved().humanReminders).toEqual({ backoffMinutes: [60, 180, 480] });
+    expect(posted).toEqual(["/api/gateway/slack/human-reminders/reconcile"]);
+    logs.length = 0;
+    await run(slackCommand(deps), ["status"]);
+    expect(logs.join("\n")).toContain("1h,3h,8h");
+    const strict = slackCommand(deps);
+    const setup = strict.commands.find((command) => command.name() === "setup")!;
+    setup.exitOverride();
+    setup.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+    await expect(run(strict, ["setup", "--human-reminders", "soon"])).rejects.toMatchObject({ code: "commander.invalidArgument" });
+    expect(saved().humanReminders).toEqual({ backoffMinutes: [60, 180, 480] });
+    await run(slackCommand(deps), ["setup", "--human-reminders", "off"]);
+    expect(saved().humanReminders).toBeUndefined();
+  });
+
   it("retires the legacy alert-tag setup knob", () => {
     const { deps } = makeDeps();
     const setup = slackCommand(deps).commands.find((command) => command.name() === "setup");

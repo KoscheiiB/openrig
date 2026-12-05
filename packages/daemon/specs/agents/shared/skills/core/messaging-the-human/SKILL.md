@@ -113,7 +113,15 @@ whose wait costs now. A sign-in, a credential or an approval that expires needs
 it; a question that can wait for their next look doesn't. An alerted ask stands
 out in Slack (an interrupt with a mention, within their quiet hours and
 availability), and it's the only kind that reaches someone on `urgent-only`.
-An update (`--human-intent update`) posts as before and takes no `--alert`.
+An update (`--human-intent update`) posts as before and takes no `--alert`, except in
+an earlier item's thread: `--human-intent update --alert --reply-to <earlier-qitem-id>`
+posts in that thread and mentions the person, under the same quiet hours and
+availability as any alert. Without `--alert` a threaded update never mentions.
+
+To mention the person only on decisions and alerts, set their delivery class to A
+(`rig gateway human set <id> delivery-class A`) and keep `minimumLevelThatInterrupts` at its
+default, `ALERT`. A decision is level ALERT, so it mentions; an update is level NOTICE, so it posts
+without a mention. Focus and away do not mute class A; only `off` and quiet hours do.
 
 Before asking a **decision**, check whether the person has a mode on with a
 decision room: what they said the team may decide for them meanwhile.
@@ -148,6 +156,12 @@ never silently clipped. Shorten the brief or related detail as directed. Inspect
 the failed row, then deliberately cancel/replace the authored request if its
 content needs correction; a timeout alone is never a reason to replace it.
 
+A decision that goes unanswered can be reminded about: `--remind 1h,3h,8h` on
+`rig queue create` (or `--remind off`) sets the waits for that row, overriding the
+rig's `rig slack setup --human-reminders`. Each reminder is a short message in the
+ask's own thread, none posts in quiet hours, none follows an answer or a close, and
+`rig queue show` reports how many were sent. Without a setting nothing is reminded.
+
 A follow-up **update** about earlier work ("the change you approved is merged")
 can post into that item's thread with `--reply-to <earlier-qitem-id>`. It is
 accepted only with `--human-intent update`. Name the item whose thread the
@@ -155,7 +169,12 @@ human saw, such as the parked row, and create the update on the same host as
 that item. Send the update from the seat that owns that thread: the seat that
 parked the row, or the author of the earlier item. A human reply in a thread
 reaches its owning seat, so an update from any other seat posts as a new
-message. It also posts as a new message, rather than being refused, if the
+message, unless the owner delegated the thread to it: `rig queue thread delegate
+<earlier-qitem-id> --to <seat>` lets that seat post updates into the thread
+(`--human-intent update --reply-to <earlier-qitem-id>`) without a relay seat. The
+delegation shows on the row's history and in `rig queue show` as `threadDelegates`;
+`rig queue thread undelegate <earlier-qitem-id> --from <seat>` takes it back. Replies
+the person types still reach the owner. It also posts as a new message, rather than being refused, if the
 earlier thread is missing or closed, or while the earlier item still waits on
 the human (a pending human decision, or a row parked on the human), since a
 reply in that thread would answer the decision. In every such case the
@@ -169,6 +188,22 @@ posts as a new message.
 That answer is an update. To ask them to decide something instead, create a new
 **decision** (`--human-intent decision`, no `--reply-to`) that names the item it
 follows: a decision keeps its own thread, so its answer is unambiguous.
+
+For a long task in one thread, keep a single status card instead of posting each
+step: `rig queue status-card <row-that-owns-the-thread> --body-file <file>`. The
+first call posts the card as a reply in the thread; later calls edit that same
+message, a few seconds apart, and only the last body sent in between shows. The
+thread's owner and a seat it delegated the thread to can set it; `rig queue show`
+on the row reports the card.
+
+When the person's rig has status cards on (`rig slack setup --status-cards on`), OpenRig
+writes the card itself from the thread's rows (the root, rows that reply to it, rows
+tagged `thread:<root row id>`) and keeps it current as they change. Then
+`rig queue status-card <row> --body "<one line>"` sets a single note line on that card
+and `--clear` removes it; it does not replace the card. The root message also carries a
+reaction while a row waits on the person (a raised hand) and once every row is done (a
+check mark); without the `reactions:write` scope the reaction is skipped and the card
+still updates.
 
 For unsolicited status updates, send a person what changed, not your standing
 state. After the first notice, check what you last sent them about that work:

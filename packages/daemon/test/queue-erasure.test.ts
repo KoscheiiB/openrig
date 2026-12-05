@@ -76,6 +76,13 @@ it("scrubbing evidence also scrubs its recorded root names", async () => {
     .toEqual({ evidence_ref: null, evidence_ref_roots: null });
 });
 
+it("deleting a row also deletes the status card of its thread", async () => {
+  await row("q-card", A, B, [{ state: "done", daysAgo: 2 }]);
+  db.prepare("INSERT INTO thread_status_cards (channel, thread_ts, conversation_id, body, requested_at) VALUES ('C1', '10.1', 'q-card', 'secret-q-card card', ?)").run(NOW);
+  await eraseQueue(db, { scope: { kind: "ids", entries: [{ qitemId: "q-card", action: "delete" }] }, apply: true, nowIso: NOW });
+  expect(db.prepare("SELECT 1 FROM thread_status_cards WHERE conversation_id = 'q-card'").get()).toBeUndefined();
+});
+
 /** Every value in every table, so a check can say no copy of a secret is left anywhere. */
 function everything(): string {
   const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);

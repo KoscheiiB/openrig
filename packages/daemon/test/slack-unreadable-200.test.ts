@@ -173,7 +173,7 @@ describe("an alert on an update", () => {
     try {
       const repo = new QueueRepository(db, new EventBus(db), { loadHumanRegistry: () => registry });
       await expect(repo.create({ ...request, humanIntent: "update" })).rejects.toThrow(
-        "humanAlert marks an ask to a person as alert-worthy, and an update isn't an ask: send it without --alert; updates are notices; delivery depends on the person's connector and settings.");
+        "humanAlert marks an ask to a person as alert-worthy, and an update isn't an ask: send it without --alert, or with --reply-to to mention the person in a thread; updates are notices; delivery depends on the person's connector and settings.");
     } finally { db.close(); }
   });
 });

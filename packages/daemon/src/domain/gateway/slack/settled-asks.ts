@@ -17,13 +17,13 @@ const RATE_LIMIT = "slack-ask-edit-rate-limit";
 /** The posted message itself is gone or can never be edited by us: recorded, so a restart doesn't ask Slack again. */
 const UNAVAILABLE = "slack-ask-settle-unavailable";
 // cant_update_message means our token didn't author the message, which a token change can repair, so it isn't here.
-const goneErrors = new Set(["message_not_found", "thread_not_found", "original message unavailable"]);
+export const goneErrors = new Set(["message_not_found", "thread_not_found", "original message unavailable"]);
 const STATUS_BLOCK = "or-settled";
-const permanentErrors = new Set(["missing_scope", "not_in_channel", "channel_not_found", "is_archived",
+export const permanentErrors = new Set(["missing_scope", "not_in_channel", "channel_not_found", "is_archived",
   "cant_update_message", "invalid_blocks", "message_not_found", "thread_not_found", "original message unavailable"]);
 const hints = new Set([TYPED_REPLY_HINT, CHANNEL_REPLY_HINT, HUMAN_REQUIRED_REPLY_HINT]);
 const terminal = new Set(["done", "canceled", "denied", "failed", "handed-off"]);
-const field = (note: string, key: string) => note.split(/\s+/).find((part) => part.startsWith(`${key}=`))?.slice(key.length + 1);
+export const field = (note: string, key: string) => note.split(/\s+/).find((part) => part.startsWith(`${key}=`))?.slice(key.length + 1);
 type Block = { type?: string; block_id?: string; elements?: Array<{ text?: string }>; [key: string]: unknown };
 
 /** Remove only our answer controls, retaining authored content and reconciliation identity. */

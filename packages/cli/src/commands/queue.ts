@@ -22,6 +22,7 @@ import { resolveSenderSession } from "../sender-identity.js";
 import { queueExportCommand } from "./queue-export.js";
 import { queueImportCommand, queueStagingCommand } from "./queue-import.js";
 import { queueTransferCommand } from "./queue-transfer.js";
+import { reminderScheduleArg } from "../reminder-schedule.js";
 
 /**
  * `rig queue` — coordination primitive L3/inbox/outbox commands (PL-004 Phase A).
@@ -1804,6 +1805,7 @@ export function queueCommand(depsOverride?: QueueDeps): Command {
     .option("--priority <priority>", "Priority: routine | urgent | critical", queuePriorityArg, "routine")
     .option("--tier <tier>", "Tier (e.g. fast, routine, deep, critical) — drives SLA")
     .option("--tags <tags>", "Comma-separated tags (composes with --mission and --slice)")
+    .option("--remind <schedule>", "For a row waiting on a person: remind them at these waits after the post, such as 1h,3h,8h (steps of 1m to 9999h, at most 10; then no more), or off. Overrides the rig's setting for this row; translated to a remind:<schedule> tag. Reminders thread under the original post and never post in quiet hours.", reminderScheduleArg)
     .option("--expires-at <iso>", "Informational ISO timestamp with no effect on queue state")
     .option("--blocked-on <blocker>", "Create in state=blocked on a live qitem, a human seat, or a typed gate; uses the same blocker rules as queue update")
     .option("--wake-after <duration>", "For a blocked create: atomically arm a timer (for example 90s, 15m, 2h)", wakeDurationSeconds)
@@ -1811,7 +1813,7 @@ export function queueCommand(depsOverride?: QueueDeps): Command {
     .option("--target-repo <name>", "PL-007: typed repo scope (must match a repo in the source rig's RigSpec.workspace.repos[])")
     .option("--summary <text>", "Short human-readable subject of the row, shown on every surface that lists it (RECENT, the story, the needs-you view). Say what the work is and why it needs this seat. For a human destination, --body-file is the complete decision brief or update; keep technical continuation in the owning agent row and evidence.")
     .option("--human-intent <intent>", "decision (default) or update: a quiet informational delivery, never an approval request")
-    .option("--alert", "For an ask to a person that's urgent: something only they can do, or an approval whose wait costs now. It stands out in Slack (an interrupt with a mention). Without it the ask still posts to Slack for a person on the default Slack subscription (every-ask), and waits on Steering and the TUI for one on urgent-only")
+    .option("--alert", "For an ask to a person that's urgent: something only they can do, or an approval whose wait costs now. It stands out in Slack (an interrupt with a mention); on an update it needs --reply-to, and the update posts in that thread with a mention. Without it the ask still posts to Slack for a person on the default Slack subscription (every-ask), and waits on Steering and the TUI for one on urgent-only")
     .option("--human-detail-file <path>", "One explicitly authored supplemental thread reply; keep the complete action/options in --body-file")
     .option("--reply-to <qitemId>", "Post this update into an earlier qitem's Slack thread (requires --human-intent update; posts as a new top-level message instead if that thread can't be used, e.g. it is missing or still has an open human decision; --verify reports why)")
     .option("--human-questions-file <path>", "#193: JSON array of 1-4 questions for a decision, each {id, question, options: [{id, label, recommended?}]} with 2-4 options; Slack shows them as buttons")
@@ -1832,6 +1834,7 @@ export function queueCommand(depsOverride?: QueueDeps): Command {
       mission?: string;
       slice?: string;
       gate?: string;
+      remind?: string;
       priority: string;
       tier?: string;
       tags?: string;
@@ -1940,6 +1943,7 @@ export function queueCommand(depsOverride?: QueueDeps): Command {
       // (the queue-gate-predicate the idle-gate watchdog reads). Same
       // formalization + de-dup as --mission/--slice.
       if (opts.gate) fromFlags.push(`gate:${opts.gate}`);
+      if (opts.remind !== undefined) fromFlags.push(`remind:${opts.remind}`);
       // Atom 6b snapshot provenance: record WHERE the body came from so the
       // handoff stays auditable even if the pack is edited later.
       if (opts.bodyContext) fromFlags.push(`body-context:${opts.bodyContext}`);
@@ -2445,6 +2449,71 @@ For a new cross-host transfer, prefer rig queue handoff --host <registered-host>
         else console.log(added.length > 0
           ? `Added to ${qitemId}: ${added.join(", ")}`
           : `Nothing added: ${qitemId} already has ${[...new Set(opts.add)].join(", ")}`);
+      });
+    });
+
+  const thread = cmd
+    .command("thread")
+    .description("Slack thread operations for human updates");
+  thread
+    .command("delegate <qitemId>")
+    .description("Let another seat post human updates into the Slack thread this row owns. Name the row that opened the thread (or an update that posted into it); the delegate then uses --human-intent update --reply-to <that row> and its update posts in the thread, not as a new message. Only the seat that owns the thread can delegate it; replies the person types still reach the owner. The delegation is recorded on the row's history.")
+    .requiredOption("--to <seat>", "The seat to delegate to, such as name@rig")
+    .option("--json", "JSON output for agents")
+    .action(async (qitemId: string, opts: { to: string; json?: boolean }) => {
+      if (!requireSeatSession("actor")) return;
+      const deps = getDeps();
+      await withClient(deps, async (client) => {
+        const res = await client.post<{ qitemId?: string; seat?: string; threadTs?: string; alreadyDelegated?: boolean }>(
+          "/api/queue/thread/delegate", { qitemId, to: opts.to });
+        if (res.status >= 400 || opts.json) return printResult(opts.json ?? false, res.data, res.status);
+        console.log(`${res.data.alreadyDelegated ? "Already delegated" : "Delegated"}: ${res.data.seat} may post updates into the thread of ${res.data.qitemId} (--reply-to ${res.data.qitemId})`);
+      });
+    });
+
+  thread
+    .command("undelegate <qitemId>")
+    .description("Take back a thread delegation. Name the row that owns the thread (or an update that posted into it). Only the seat that owns the thread can revoke it; the seat can no longer post updates into the thread, and the revocation is recorded on the row's history. A seat that holds no delegation is already revoked.")
+    .requiredOption("--from <seat>", "The seat to take the delegation from, such as name@rig")
+    .option("--json", "JSON output for agents")
+    .action(async (qitemId: string, opts: { from: string; json?: boolean }) => {
+      if (!requireSeatSession("actor")) return;
+      const deps = getDeps();
+      await withClient(deps, async (client) => {
+        const res = await client.post<{ qitemId?: string; seat?: string; alreadyRevoked?: boolean }>(
+          "/api/queue/thread/undelegate", { qitemId, from: opts.from });
+        if (res.status >= 400 || opts.json) return printResult(opts.json ?? false, res.data, res.status);
+        console.log(`${res.data.alreadyRevoked ? "Already revoked" : "Revoked"}: ${res.data.seat} may no longer post updates into the thread of ${res.data.qitemId}`);
+      });
+    });
+
+  cmd
+    .command("status-card <qitemId>")
+    .description("Keep one status card per Slack thread, edited in place. Name the row that owns the thread (or an update that posted into it). The first call posts the card as a reply in the thread; later calls edit that message, never post another. Edits are spaced a few seconds apart per card and several updates in between leave only the last body. With status cards on for the rig (rig slack setup --status-cards on), OpenRig writes the card itself from the thread's rows (the root, rows that reply to it, rows tagged thread:<root row id>), keeps it current and marks the root message with a reaction while the thread waits on the person or is done; --body then sets one note line on that card and --clear removes it. Only the thread's owner, or a seat it delegated the thread to, can set the card.")
+    .option("--body <text>", "The card text (with status cards on: the note line)")
+    .option("--body-file <path>", "Read the card text from a file; - reads stdin")
+    .option("--clear", "Remove the note line (status cards on)")
+    .option("--json", "JSON output for agents")
+    .action(async (qitemId: string, opts: { body?: string; bodyFile?: string; clear?: boolean; json?: boolean }) => {
+      if (!requireSeatSession("actor")) return;
+      if (opts.clear && (opts.body !== undefined || opts.bodyFile !== undefined)) {
+        console.error("--clear removes the note and takes no --body or --body-file; nothing was sent.");
+        process.exitCode = 1;
+        return;
+      }
+      let payload: { qitemId: string; body?: string; clear?: true };
+      try {
+        payload = opts.clear ? { qitemId, clear: true } : { qitemId, body: await resolveQueueBody({ body: opts.body, bodyFile: opts.bodyFile }) };
+      } catch (err) {
+        emitBodyResolveError(err as Error & { fact?: string; consequence?: string; action?: string }, opts.json ?? false);
+        return;
+      }
+      const deps = getDeps();
+      await withClient(deps, async (client) => {
+        const res = await client.post<{ qitemId?: string; state?: string; cardTs?: string | null }>(
+          "/api/queue/status-card", payload);
+        if (res.status >= 400 || opts.json) return printResult(opts.json ?? false, res.data, res.status);
+        console.log(`Status card of ${res.data.qitemId}: ${res.data.state}`);
       });
     });
 

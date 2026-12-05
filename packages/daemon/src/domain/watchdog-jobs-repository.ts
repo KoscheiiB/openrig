@@ -43,6 +43,8 @@ export const PHASE_D_POLICIES = [
   "delivery-digest-flush",
   // Quiet hours: one release job per quiet window, posting what was held once quiet is off.
   "quiet-release",
+  // Reminders for a pending human row, with a cap, in the ask's own thread and never inside quiet hours. One repeating job.
+  "human-reminder",
   // A person's mode ends at its scheduled end: one job per application.
   "mode-scheduled-end",
   // Seat pool (#3395): one job per model member with a `pool` block, ensured by the daemon on launch, re-apply and
@@ -61,6 +63,7 @@ export const PHASE_D_POLICIES = [
 export const AUTO_REGISTERED_POLICIES: readonly string[] = [
   "parked-owner-consumer",
   "delivery-digest-flush",
+  "human-reminder",
 ];
 
 /** @deprecated since Phase D — use PHASE_D_POLICIES. */

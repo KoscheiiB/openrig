@@ -40,6 +40,7 @@ import { HumanQuietStore, QuietWindowError, parseDailyRule, resolveUntil } from 
 import { HumanModeService, ModeError, registryAvailability, type QuietRule } from "../domain/gateway/human-operating-modes.js";
 import { modeAccount } from "../domain/gateway/human-mode-account.js";
 import { WatchdogJobsRepository } from "../domain/watchdog-jobs-repository.js";
+import { reconcileHumanReminderJob, reminderJobWanted } from "../domain/policies/human-reminder.js";
 import { armModeScheduledEnd } from "../domain/policies/mode-scheduled-end.js";
 
 interface SubsystemHandle {
@@ -436,6 +437,17 @@ export function gatewayRoutes(opts: {
     adminTail = pending.catch(() => undefined);
     const result = await pending;
     return c.json({ ok: true, ...result.value, receipt: result.receipt });
+  });
+
+  // After `rig slack setup --human-reminders`: register or retire the reminder job to match the setting and the pending rows.
+  // Registered before /slack/:operation, which answers any other operation with 404.
+  app.post("/slack/human-reminders/reconcile", (c) => {
+    const queueRepo = c.get("queueRepo" as never) as QueueRepository | undefined;
+    const jobsRepo = c.get("watchdogJobsRepo" as never) as WatchdogJobsRepository | undefined;
+    if (!queueRepo || !jobsRepo) return c.json({ error: "gateway_admin_unavailable" }, 503);
+    const home = opts.home ?? OPENRIG_HOME;
+    reconcileHumanReminderJob(jobsRepo, queueRepo, home, (message) => console.warn(message));
+    return c.json({ ok: true, armed: reminderJobWanted(queueRepo, home) });
   });
 
   app.post("/slack/:operation", async (c) => {

@@ -14,6 +14,9 @@ export const SLACK_ARRIVAL_THREAD_PREFIX = "slack-arrival-thread";
  *  a note from anyone else must never steer where the update posts. */
 export const REPLY_TO_CHOICE_ACTOR = "daemon@kernel";
 
+/** The same actor for the other notes the daemon writes about itself and trusts when read back (thread delegation, reminders). */
+export const DAEMON_NOTE_ACTOR = REPLY_TO_CHOICE_ACTOR;
+
 /** How far a reply-to chain is followed back to the item that owns a root when the choice is made. */
 export const REPLY_TO_CHAIN_LIMIT = 32;
 
