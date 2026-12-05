@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { createFullTestDb, createTestApp } from "./helpers/test-app.js";
 import { TranscriptStore } from "../src/domain/transcript-store.js";
-import { TRANSCRIPT_SECRET_PATTERNS, hasTranscriptSecret, redactTranscriptContent } from "../src/domain/transcript-redaction.js";
+import { TRANSCRIPT_SECRET_PATTERNS, hasTranscriptSecret, redactTranscriptContent, redactWrappedContent } from "../src/domain/transcript-redaction.js";
 import * as surface from "../src/transcript-redaction-surface.js";
 
 // The full-transcript route keeps the identifiers an agent needs (full commits, 64-hex hashes, long paths, ids)
@@ -26,6 +26,37 @@ const encryptedKey = "-----BEGIN RSA " + "PRIVATE KEY-----\nProc-Type: 4,ENCRYPT
 const awsCliSecret = "wJalr" + "Z".repeat(35);
 const urlPassword = "s3cr3t".repeat(8);
 const jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxMjM0In0" + "." + "s".repeat(20);
+
+describe("a credential wrapped across the rows of a pane", () => {
+  const fold = (text: string, width: number) => text.split("\n").flatMap((line) => line.match(new RegExp(`.{1,${width}}`, "g")) ?? [""]).join("\n");
+  const screen = `$ echo ok\nkey is ${apiKey} here\n${bearer}\nafter ${"word ".repeat(6)}\n`;
+
+  it.each([12, 40, 80])("is masked at a row width of %i, and the rows keep their line breaks", (width) => {
+    const rows = fold(screen, width);
+    const out = redactWrappedContent(rows, screen);
+    expect(out).not.toContain("FakeFake");
+    expect(out).not.toContain("Bearer");
+    expect(out).toContain("[REDACTED]");
+    expect(out.split("\n")).toHaveLength(rows.split("\n").length);
+    expect(out).toContain("$ echo ok");
+  });
+
+  it("masks a Bearer word split from its token by the row end", () => {
+    const joined = `x ${bearer} y`;
+    const rows = joined.replace("Bearer ", "Bearer\n");
+    expect(redactWrappedContent(rows, joined)).not.toContain("Fake");
+  });
+
+  it("leaves a screen with nothing secret as it was", () => {
+    const plain = "line one\nline two\n";
+    expect(redactWrappedContent(plain, plain)).toBe(plain);
+  });
+
+  it("masks what each row holds when the joined read is missing or differs", () => {
+    expect(redactWrappedContent(`a ${apiKey}`, null)).toBe("a [REDACTED]");
+    expect(redactWrappedContent(`a ${apiKey}`, "something else")).toBe("a [REDACTED]");
+  });
+});
 
 describe("transcript redaction keeps identifiers", () => {
   it("leaves commits, hashes, paths and ids unchanged", () => {

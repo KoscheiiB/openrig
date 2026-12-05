@@ -42,6 +42,7 @@ import type { RigRepository } from "./rig-repository.js";
 import { communityHarnessOf, isCommunityHarnessRuntime } from "./built-in-runtimes.js";
 import { claudeResumeRotation, sessionCommunityHarnessSelect, type SessionRegistry } from "./session-registry.js";
 import type { TmuxAdapter, TmuxResult } from "../adapters/tmux.js";
+import { redactTranscriptContent, redactWrappedContent } from "./transcript-redaction.js";
 import { tmuxUnsetWindowSizeCommand } from "../adapters/tmux-server.js";
 import { newPinHolder, readPinSizing, recordPin, releasePin, WINDOW_SIZE_PRIOR_OPTION, withWindowPin, type PinRelease } from "../terminal/window-pin.js";
 import { latestHookPermissionPending, latestHookWaitsOnPerson, type AgentActivityStore } from "./agent-activity-store.js";
@@ -5425,7 +5426,9 @@ export class SessionTransport {
    *  use it: the capture route asks when its request does (`rig capture`, the MCP tool). `inputBoxBudget` is the time
    *  those reads may still take, shared across a fan-out; a single capture gets its own CAPTURE_INPUT_BOX_DEADLINE_MS. */
   async capture(sessionName: string, opts?: { lines?: number; inputBox?: boolean; inputBoxBudget?: InputBoxBudget; promptPane?: boolean;
-    readable?: { width: number; height: number }; readableBudget?: ReadableBudget }): Promise<CaptureResult> {
+    readable?: { width: number; height: number }; readableBudget?: ReadableBudget;
+    /** For a reader outside the daemon: credential-shaped text in the screen and the input box is masked, including a token wrapped across rows. */
+    redact?: boolean }): Promise<CaptureResult> {
     sessionName = physicalSessionName(this.db, sessionName);
     const sessionMeta = this.getSessionMeta(sessionName);
     if (seatInboundTransport(resolveSeatKind(sessionMeta.attachmentType)) === "none") {
@@ -5488,6 +5491,12 @@ export class SessionTransport {
         ? await this.captureInputBox(sessionName, runtime, opts.inputBoxBudget ?? { remainingMs: CAPTURE_INPUT_BOX_DEADLINE_MS })
         : undefined;
       const promptPane = opts?.promptPane ? await this.capturePromptPane(sessionName, content, runtime) : undefined;
+      if (opts?.redact) {
+        const joined = await this.tmuxAdapter.capturePaneContent(sessionName, lines, { joinWrappedLines: true });
+        const masked = (span: InputBoxSpan | null) => span && { ...span, text: redactTranscriptContent(span.text) };
+        const maskedBox = inputBox && { ...inputBox, input: masked(inputBox.input), suggestion: masked(inputBox.suggestion), hint: redactTranscriptContent(inputBox.hint) };
+        return { ok: true, sessionName, content: redactWrappedContent(content, joined), lines, ...(maskedBox ? { inputBox: maskedBox } : {}), ...(promptPane ? { promptPane } : {}) };
+      }
       return { ok: true, sessionName, content, lines, ...(inputBox ? { inputBox } : {}), ...(promptPane ? { promptPane } : {}) };
     };
     if (!opts?.readable) return read();

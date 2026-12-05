@@ -512,7 +512,7 @@ nodesRoutes.get("/:logicalId/preview", terminalAuthGuard(), async (c) => {
     return c.json(cached.payload);
   }
 
-  const result = await sessionTransport.capture(sessionName, { lines });
+  const result = await sessionTransport.capture(sessionName, { lines, redact: true });
   if (!result.ok) {
     return c.json({
       error: result.reason ?? "capture_failed",
@@ -622,7 +622,7 @@ sessionAdminRoutes.get("/:sessionName/preview", terminalAuthGuard(), async (c) =
   const cached = rateLimiter?.get(cacheKey);
   if (cached) return c.json(cached.payload);
 
-  const result = await sessionTransport.capture(sessionName, { lines });
+  const result = await sessionTransport.capture(sessionName, { lines, redact: true });
   if (!result.ok) {
     return c.json({
       error: result.reason ?? "capture_failed",

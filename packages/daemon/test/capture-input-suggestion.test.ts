@@ -250,6 +250,18 @@ describe("rig capture reports the input box for agent seats only, leaving the pa
     expect(shell).toEqual({ ok: true, sessionName: "seat@rig", content: "plain 20", lines: 20 });
   });
 
+  it("masks credential-shaped text in the input box and the screen when the reader is outside the daemon", async () => {
+    const key = "sk-" + "Fake".repeat(5);
+    const { screen, row } = withPrompt("claude-code-2.1.296/openrig-seat-accept-edits-idle.txt", "❯", key);
+    const { make, capturePaneContent } = await makeTransport(async (at) => cursorAt(2 + key.length, at), screen);
+    capturePaneContent.mockImplementation(async (_s: string, lines: number, opts?: { escapeSequences?: boolean; joinWrappedLines?: boolean }) =>
+      opts?.escapeSequences ? screen : `key ${opts?.joinWrappedLines ? key : key.slice(0, 8) + "\n" + key.slice(8)} ${lines}`);
+    const result = await make("claude-code").capture("seat@rig", { inputBox: true, redact: true });
+    expect(result).toMatchObject({ ok: true, inputBox: { input: { startRow: row, text: "[REDACTED]" } } });
+    expect(JSON.stringify(result)).not.toContain("Fake");
+    expect((result as { content: string }).content).toContain("[REDACTED]");
+  });
+
   it("a caller that doesn't ask (the preview routes, attention recovery) gets main's result with no extra reads", async () => {
     const { make, capturePaneContent, cursor } = await makeTransport(async (row) => cursorAt(2, row));
     const agent = await make("claude-code").capture("seat@rig", { lines: 50 });

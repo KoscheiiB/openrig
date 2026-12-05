@@ -63,3 +63,56 @@ export function redactTranscriptContent(text: string): string {
 export function hasTranscriptSecret(text: string): boolean {
   return TRANSCRIPT_SECRET_PATTERNS.some((pattern) => new RegExp(pattern.source, pattern.flags.replace("g", "")).test(text));
 }
+
+const visibleAt = (text: string): number[] => {
+  const at: number[] = [];
+  for (let i = 0; i < text.length; i++) if (!/\s/.test(text[i]!)) at.push(i);
+  return at;
+};
+
+const firstAtOrAfter = (sorted: number[], value: number): number => {
+  let low = 0, high = sorted.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (sorted[mid]! < value) low = mid + 1; else high = mid;
+  }
+  return low;
+};
+
+/**
+ * Mask credentials in a pane's rows when a long one is wrapped across rows. `joined` is the same screen read with its
+ * wrapped rows joined, so a token is whole there; each match is mapped back by the order of the visible characters, which
+ * the two reads share, and the rows keep their line breaks: the first row of a token carries `[REDACTED]` and the rest of
+ * its characters are dropped. When the two reads disagree (the screen changed between them), only what each row holds
+ * on its own is masked.
+ */
+export function redactWrappedContent(rows: string, joined: string | null): string {
+  if (joined === null) return redactTranscriptContent(rows);
+  const rowAt = visibleAt(rows), joinedAt = visibleAt(joined);
+  if (rowAt.length !== joinedAt.length || rowAt.some((at, i) => rows[at] !== joined[joinedAt[i]!])) return redactTranscriptContent(rows);
+  const spans: Array<[number, number]> = [];
+  for (const pattern of TRANSCRIPT_SECRET_PATTERNS) {
+    for (const match of joined.matchAll(pattern)) {
+      const start = match.index + (typeof match[1] === "string" ? match[1].length : 0);
+      const from = firstAtOrAfter(joinedAt, start), to = firstAtOrAfter(joinedAt, match.index + match[0].length);
+      if (from < to) spans.push([from, to]);
+    }
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  const hidden = new Uint8Array(rowAt.length);
+  const opens = new Set<number>();
+  let reach = 0;
+  for (const [from, to] of spans) {
+    if (from >= reach) opens.add(from);
+    for (let rank = from; rank < to; rank++) hidden[rank] = 1;
+    reach = Math.max(reach, to);
+  }
+  let out = "", rank = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (rowAt[rank] !== i) { out += rows[i]; continue; }
+    if (opens.has(rank)) out += "[REDACTED]";
+    if (!hidden[rank]) out += rows[i];
+    rank++;
+  }
+  return redactTranscriptContent(out);
+}

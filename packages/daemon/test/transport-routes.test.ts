@@ -38,7 +38,7 @@ function mockTmux(overrides?: Partial<{
   hasSession: (name: string) => Promise<boolean>;
   sendText: (target: string, text: string) => Promise<TmuxResult>;
   sendKeys: (target: string, keys: string[]) => Promise<TmuxResult>;
-  capturePaneContent: (paneId: string, lines?: number) => Promise<string | null>;
+  capturePaneContent: (paneId: string, lines?: number, opts?: { joinWrappedLines?: boolean }) => Promise<string | null>;
   getPaneCommand: (paneId: string) => Promise<string | null>;
 }>): TmuxAdapter {
   return {
@@ -811,6 +811,20 @@ describe("transport routes", () => {
     const one = await (await post({ session: rig.results[0].sessionName })).json();
     expect(one.content).toContain("TOKEN=[REDACTED]");
     expect(one.content).not.toContain(key);
+  });
+
+  it("POST /capture masks a credential the pane wrapped across rows", async () => {
+    seedRig();
+    const key = "sk-ant-api03-" + "a".repeat(40);
+    const whole = `export TOKEN=${key}\n❯ `;
+    const tmux = mockTmux({ capturePaneContent: async (_pane, _lines, opts) => opts?.joinWrappedLines ? whole : whole.replace(key, `${key.slice(0, 20)}\n${key.slice(20, 40)}\n${key.slice(40)}`) });
+    const app = createApp({ sessionTransport: new SessionTransport({ db, rigRepo, sessionRegistry, tmuxAdapter: tmux }) });
+    const res = await app.request("/api/transport/capture", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session: "dev-impl@my-rig" }) });
+    const { content } = await res.json();
+    expect(content).toContain("[REDACTED]");
+    expect(content).not.toContain("aaaa");
+    expect(content).toContain("export TOKEN=");
   });
 
   it("POST /capture with rig targeting includes external_cli targets as explicit failures", async () => {
