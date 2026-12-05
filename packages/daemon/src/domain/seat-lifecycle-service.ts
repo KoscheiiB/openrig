@@ -867,9 +867,9 @@ export class SeatLifecycleService {
     return result.ok ? result : { ok: false, code: result.code, message: result.message };
   }
 
-  /** The startup report of every Claude seat in an active rig, one entry each. Read only. */
-  startupReports(): SeatStartupReport[] {
-    return this.rigRepo.listRigs().flatMap((rig) => getNodeInventory(this.db, rig.id).flatMap((entry) => {
+  /** The startup report of every Claude seat in an active rig, or in the named rigs only, one entry each. Read only. */
+  startupReports(rigIds?: readonly string[]): SeatStartupReport[] {
+    return this.rigRepo.listRigs().filter((rig) => !rigIds || rigIds.includes(rig.id)).flatMap((rig) => getNodeInventory(this.db, rig.id).flatMap((entry) => {
       const result = entry.runtime === "claude-code" ? seatStartupReport(this.db, entry, (nodeId) => this.rigRepo.getNodeLaunchRecipe(nodeId)) : undefined;
       return result?.ok ? [result.report] : [];
     }));

@@ -645,8 +645,9 @@ seatRoutes.get("/runtime-home/:seatRef", (c) => {
   return c.json(result, result.ok ? 200 : seatLifecycleStatus(result.code));
 });
 
-// What a Claude seat loads at start, by source; read only. Without a seat: every Claude seat in an active rig.
-seatRoutes.get("/startup-report", (c) => c.json({ seats: seatLifecycleService(c).startupReports() }));
+// What a Claude seat loads at start, by source; read only. Without a seat: every Claude seat in an active rig, or in the
+// rigs `?rigs=` lists (comma separated ids).
+seatRoutes.get("/startup-report", (c) => c.json({ seats: seatLifecycleService(c).startupReports(c.req.query("rigs")?.split(",").filter(Boolean)) }));
 seatRoutes.get("/startup-report/:seatRef", (c) => {
   const result = seatLifecycleService(c).startupReport(c.req.param("seatRef"));
   return c.json(result, result.ok ? 200 : seatLifecycleStatus(result.code));

@@ -55,6 +55,11 @@ describe("rig ps --nodes --json: start-up size", () => {
     expect(rows.find((row) => row["logicalId"] === "dev.coder")).not.toHaveProperty("startupContext");
   });
 
+  it("asks the daemon only for the rigs it lists", async () => {
+    await run(["--nodes", "-A", "--json"]);
+    expect(paths.filter((path) => path.startsWith("/api/seat/startup-report"))).toEqual(["/api/seat/startup-report?rigs=rA"]);
+  });
+
   it("is a field --fields can ask for", async () => {
     const { entries } = JSON.parse(await run(["--nodes", "-A", "--json", "--fields", "logicalId,startupContext"])) as { entries: Array<Record<string, unknown>> };
     expect(entries[0]).toEqual({ logicalId: "dev.impl", startupContext: { totalBytes: 1685, estimatedTokens: 422, limitBytes: 1000, overLimit: true } });

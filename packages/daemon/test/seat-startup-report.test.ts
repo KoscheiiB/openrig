@@ -155,6 +155,10 @@ describe("the startup report routes", () => {
     const all = await setup.app.request("/api/seat/startup-report");
     expect(all.status).toBe(200);
     expect((await all.json() as { seats: Array<{ seat: { logicalId: string } }> }).seats.map((r) => r.seat.logicalId).sort()).toEqual(["dev.bad", "dev.impl"]);
+    const other = setup.rigRepo.createRig("other");
+    setup.rigRepo.addNode(other.id, "dev.else", { runtime: "claude-code", cwd });
+    const only = await setup.app.request(`/api/seat/startup-report?rigs=${other.id}`);
+    expect((await only.json() as { seats: Array<{ seat: { logicalId: string } }> }).seats.map((r) => r.seat.logicalId)).toEqual(["dev.else"]);
     expect(await (await setup.app.request("/api/seat/startup-report/dev.bad")).json()).toMatchObject({ ok: true, report: { limitBytes: null, overLimit: null } });
     const refused = await setup.app.request("/api/seat/startup-report/dev.coder");
     expect(refused.status).toBe(409);

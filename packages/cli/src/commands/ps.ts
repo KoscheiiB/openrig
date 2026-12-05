@@ -1466,10 +1466,11 @@ async function printConnectedAssistants(client: DaemonClient, rig?: string, requ
 /** #26 — a Claude seat's start-up size, added to each seat the daemon's startup report covers; a daemon without the report
  *  leaves the seats as they were. */
 async function attachStartupContext(client: DaemonClient, nodes: NodeEntry[], requestHeaders?: Record<string, string>): Promise<void> {
-  if (!nodes.some((n) => n.runtime === "claude-code")) return;
+  const rigIds = [...new Set(nodes.filter((n) => n.runtime === "claude-code").map((n) => n.rigId))];
+  if (rigIds.length === 0) return;
   type Report = { seat: { nodeId: string } } & NonNullable<NodeEntry["startupContext"]>;
   try {
-    const res = await client.get<{ seats?: Report[] }>("/api/seat/startup-report", requestHeaders ? { headers: requestHeaders } : undefined);
+    const res = await client.get<{ seats?: Report[] }>(`/api/seat/startup-report?rigs=${rigIds.map(encodeURIComponent).join(",")}`, requestHeaders ? { headers: requestHeaders } : undefined);
     if (res.status >= 400 || !Array.isArray(res.data?.seats)) return;
     const reports = new Map(res.data.seats.map((report) => [report.seat.nodeId, report]));
     for (const node of nodes) {
