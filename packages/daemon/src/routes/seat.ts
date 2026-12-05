@@ -645,6 +645,13 @@ seatRoutes.get("/runtime-home/:seatRef", (c) => {
   return c.json(result, result.ok ? 200 : seatLifecycleStatus(result.code));
 });
 
+// What a Claude seat loads at start, by source; read only. Without a seat: every Claude seat in an active rig.
+seatRoutes.get("/startup-report", (c) => c.json({ seats: seatLifecycleService(c).startupReports() }));
+seatRoutes.get("/startup-report/:seatRef", (c) => {
+  const result = seatLifecycleService(c).startupReport(c.req.param("seatRef"));
+  return c.json(result, result.ok ? 200 : seatLifecycleStatus(result.code));
+});
+
 // Record an operator-selected runtime home for a seat's next launch. Every expectation is required and passed through
 // as sent (null for none), so a stale read is a conflict, never a guess.
 seatRoutes.post("/record-runtime-home/:seatRef", async (c) => {

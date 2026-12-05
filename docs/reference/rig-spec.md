@@ -178,6 +178,7 @@ edges:
 | `summary` | string | no | — | Human-readable description. Shown in the spec library, review surfaces and `rig specs preview` (in `rig specs show` only with `--json`). |
 | `culture_file` | string | no | — | Relative path to a rig-wide culture/constitution file. Must be a safe relative path (no `..`, no absolute). |
 | `shared_guidance_file` | string | no | - | Claude seats only. A guidance file beside the spec, appended to the system prompt of every Claude seat in the rig, ahead of the seat's pod or member guidance; see [Guidance per pod or member](#guidance-per-pod-or-member). A safe relative path, like `culture_file`. |
+| `startup_context_limit_bytes` | integer | no | - | Claude seats only. The most bytes a seat's startup sources should add up to; `rig seat startup-report` flags a seat over it and names the largest source to trim. A member's own value replaces it. See [Reading what a seat loads at start](#reading-what-a-seat-loads-at-start). |
 | `non_interruptive` | boolean | no | — | Pod-aware rig launch-warning default. With full-bypass Claude/Codex seats, true accepts or hides supported harness warnings using launch flags. Explicit CLI choices override this field; this field overrides the machine default. It does not grant permissions, change native settings files, or bypass login. |
 | `seat_slice` | string | no | — | Linux/systemd hosts only, opt-in. `rig` starts every seat the rig launches, with or without `process_limits`, in a systemd user scope beneath the rig's own slice, `openrigseats-<rig>.slice` under `openrigseats.slice`, so a weight you set on that slice in your user manager covers the whole rig. `rig` is the only value; omit the key to keep today's launch paths. OpenRig sets no CPU weight. See "Seat grouping by rig" below. |
 | `permission_policy` | string | no | — | Permission policy attached to the rig. Either a built-in (`builtin:locked`, `builtin:standard`, `builtin:open`, `builtin:yolo`, `builtin:auto`) or a safe relative path to a custom policy file (resolved from this spec's directory; no `..`, no absolute, no empty segments, each segment `[A-Za-z0-9][A-Za-z0-9._-]*`), or `none`, a recorded choice of the floor. Absent uses the default floor with the scoped team launch allowances described below. A bare built-in name such as `yolo` is refused ("use 'builtin:yolo'"), and so is an explicit `null`. A custom file that is missing, unreadable or invalid isn't a validation error: it resolves to the floor, and preflight warns. A member may set its own `permission_policy` (not on a terminal member), which takes precedence over the rig-level one; there is no pod level. See "Attaching a permission policy" below. |
@@ -1295,6 +1296,36 @@ pods:
   spec wrote them. A seat with none has no such field.
 - Keep the project `CLAUDE.md` to rules every seat shares, and put role text in the pod or member files.
 
+### Reading what a seat loads at start
+
+`rig seat startup-report [<seat>] [--json]` lists, for a Claude seat, the bytes each source adds to what it loads at
+start. With no seat it reports every Claude seat in an active rig. It is read only and measures when you run it, so an
+edit made since the seat started shows. The sources:
+
+| Source | Where the bytes come from |
+|--------|---------------------------|
+| `shared_guidance`, `pod_guidance`, `member_guidance`, `append_system_prompt_file` | The files recorded when the seat's prompt was built (see above) |
+| `agent_file` | The seat's copy of its agent definition |
+| `project_claude_md` | `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the seat's folder and each folder above it up to the repository root (only the seat's folder when there is no repository) |
+| `user_claude_md` | `CLAUDE.md` in the seat's Claude home (`CLAUDE_CONFIG_DIR`, else `~/.claude`) |
+| `startup_file`, `startup_text` | Startup files delivered as text, and startup text actions, from the seat's saved startup context |
+
+The report gives the total, the largest three sources and an estimate in tokens (bytes divided by 4, labelled as an
+estimate). The daemon records no per-seat first-turn token count, so `firstTurnTokens` is `null` rather than guessed.
+Hook output, tool and skill listings, MCP tool definitions and Claude's built-in system prompt are not measured.
+
+Set `startup_context_limit_bytes` on the rig, or on a member to replace the rig's value, to have a seat over it flagged
+(`overLimit`) with the largest source named under `trim`:
+
+```yaml
+startup_context_limit_bytes: 60000
+pods:
+  - id: build
+    members:
+      - id: lead
+        startup_context_limit_bytes: 90000
+```
+
 ---
 
 ## Pod
@@ -1347,6 +1378,7 @@ pods:
 | `agent_file` | string | no | — | Claude members only. A Claude agent definition (a `.md` file with `name` in its frontmatter) for this seat. It's copied into the seat's own storage and launched as `--agent openrig:<name>`. A path beside the spec: no `..`, not absolute. |
 | `append_system_prompt_file` | string | no | — | Claude members only. A prompt file appended to Claude's system prompt for this seat. It's copied into the seat's own storage and passed as `--append-system-prompt-file`. A path beside the spec. |
 | `guidance_file` | string | no | - | Claude members only. This seat's own guidance file; it replaces the pod's `guidance_file` for this seat. The rig's `shared_guidance_file` still comes first. See [Guidance per pod or member](#guidance-per-pod-or-member). A path beside the spec: no `..`, not absolute. |
+| `startup_context_limit_bytes` | integer | no | - | Claude members only. This seat's own limit on its startup sources, in bytes; replaces the rig's `startup_context_limit_bytes`. |
 | `plugin_dirs` | list | no | — | Claude members only. Claude plugin folders for this seat, each copied into the seat's own storage and loaded through `CLAUDE_CODE_PLUGIN_DIRS`. Paths beside the spec. Each is copied under its folder name, so two folders with the same name are refused; an empty list is none. A missing file or folder fails that seat's launch by name. `rig bundle create` carries all three; `rig export` names a seat whose additions it doesn't carry. |
 | `plugin_channels` | list | no | — | Claude members only. Plugin channels this agent registers for, as `plugin:<name>@<marketplace>` entries, passed as one `--channels` on every launch; see [Claude plugin channels](#claude-plugin-channels-runtime-claude-code). |
 | `role` | string | no | — | The seat's role, letters, digits, `_`, `.` and `-`. Not valid on terminal members. |

@@ -104,6 +104,7 @@ export class RigSpecCodec {
     if (spec.summary) doc["summary"] = spec.summary;
     if (spec.cultureFile) doc["culture_file"] = spec.cultureFile;
     if (spec.sharedGuidanceFile) doc["shared_guidance_file"] = spec.sharedGuidanceFile;
+    if (spec.startupContextLimitBytes !== undefined) doc["startup_context_limit_bytes"] = spec.startupContextLimitBytes;
     // OPR.0.4.8.3 Seam B: rig-level permission_policy ref round-trips through serialization.
     if (spec.permissionPolicy) doc["permission_policy"] = spec.permissionPolicy;
     if (spec.nonInterruptive !== undefined) doc["non_interruptive"] = spec.nonInterruptive;
@@ -187,6 +188,7 @@ export class RigSpecCodec {
         if (m.agentFile) member["agent_file"] = m.agentFile;
         if (m.appendSystemPromptFile) member["append_system_prompt_file"] = m.appendSystemPromptFile;
         if (m.guidanceFile) member["guidance_file"] = m.guidanceFile;
+        if (m.startupContextLimitBytes !== undefined) member["startup_context_limit_bytes"] = m.startupContextLimitBytes;
         if (m.pluginDirs?.length) member["plugin_dirs"] = m.pluginDirs;
         if (m.pluginChannels?.length) member["plugin_channels"] = m.pluginChannels;
         if (m.env) member["env"] = { ...m.env };

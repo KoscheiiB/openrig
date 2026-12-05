@@ -772,6 +772,39 @@ describe("guidance per pod or member, with shared rules in one place (#62)", () 
   });
 });
 
+describe("a limit on a seat's startup sources (#26)", () => {
+  const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
+  const withRig = (fields: Record<string, unknown>) => ({ ...structuredClone(VALID_RIG), ...fields });
+  const withMember = (index: number, fields: Record<string, unknown>) => {
+    const rig = structuredClone(VALID_RIG);
+    Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
+    return rig;
+  };
+
+  it("reads the rig and member keys, and the codec writes them back; a spec without them has none", () => {
+    const rig = withRig({ startup_context_limit_bytes: 60000 });
+    (rig.pods[0]!.members[0] as Record<string, unknown>)["startup_context_limit_bytes"] = 90000;
+    expect(RigSpecSchema.validate(rig)).toMatchObject({ valid: true, errors: [] });
+    const spec = RigSpecSchema.normalize(rig);
+    expect(spec.startupContextLimitBytes).toBe(60000);
+    expect(spec.pods[0]!.members[0]!.startupContextLimitBytes).toBe(90000);
+    const again = RigSpecSchema.normalize(RigSpecCodec.parse(RigSpecCodec.serialize(spec)) as Record<string, unknown>);
+    expect(again.startupContextLimitBytes).toBe(60000);
+    expect(again.pods[0]!.members[0]!.startupContextLimitBytes).toBe(90000);
+    const plain = RigSpecSchema.normalize(structuredClone(VALID_RIG));
+    expect("startupContextLimitBytes" in plain).toBe(false);
+    expect(RigSpecCodec.serialize(plain)).not.toContain("startup_context_limit_bytes");
+  });
+
+  it("wants a whole number of bytes, 1 or more, and on a Claude member only", () => {
+    for (const bad of [0, -1, 1.5, "100", null, true]) {
+      expect(errors(withRig({ startup_context_limit_bytes: bad })), JSON.stringify(bad)).toMatch(/^startup_context_limit_bytes: must be a whole number of bytes, 1 or more/);
+      expect(errors(withMember(0, { startup_context_limit_bytes: bad })), JSON.stringify(bad)).toMatch(/members\[0\]\.startup_context_limit_bytes: must be a whole number of bytes/);
+    }
+    expect(errors(withMember(1, { startup_context_limit_bytes: 1000 }))).toMatch(/members\[1\]\.startup_context_limit_bytes: only for Claude members/);
+  });
+});
+
 describe("a Claude member's own plugin channels (#2044)", () => {
   const withFields = (index: number, fields: Record<string, unknown>) => {
     const rig = structuredClone(VALID_RIG);

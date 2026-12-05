@@ -67,7 +67,7 @@ const VALID_WAIT_TARGET_CONDITIONS = new Set(["healthy"]);
 const VALID_WORKSPACE_KINDS = new Set<string>(WORKSPACE_KINDS as readonly string[]);
 
 const RIG_KEYS = new Set([
-  "version", "name", "summary", "culture_file", "shared_guidance_file", "permission_policy", "managed_blocks", "docs",
+  "version", "name", "summary", "culture_file", "shared_guidance_file", "startup_context_limit_bytes", "permission_policy", "managed_blocks", "docs",
   "startup", "services", "workspace", "pods", "edges", "non_interruptive", "seat_slice", "env", "default_onboarding_pack",
 ]);
 const POD_KEYS = new Set(["id", "label", "summary", "continuity_policy", "startup", "guidance_file", "members", "edges", "cold_start"]);
@@ -75,7 +75,7 @@ const MEMBER_KEYS = new Set([
   "id", "label", "agent_ref", "profile", "runtime", "codex_config_profile",
   "model", "effort", "advisor", "role", "permission_policy", "claude_permissions", "claude_auto_mode", "claude_token", "claude_mcp", "codex_permissions", "launch_wrapper", "process_limits", "statusline_throttle", "pool", "cwd", "restore_policy", "keep_alive",
   "compaction_strategy", "mechanic", "startup", "session_source", "starter_ref", "env", "cold_start",
-  "agent_file", "append_system_prompt_file", "guidance_file", "plugin_dirs", "plugin_channels",
+  "agent_file", "append_system_prompt_file", "guidance_file", "startup_context_limit_bytes", "plugin_dirs", "plugin_channels",
 ]);
 const EDGE_KEYS = new Set(["kind", "from", "to"]);
 
@@ -156,6 +156,11 @@ export class RigSpecSchema {
         ? validateSafePath(obj["shared_guidance_file"], "shared_guidance_file")
         : "shared_guidance_file: must be a path beside the spec";
       if (pathErr) errors.push(pathErr);
+    }
+
+    if (obj["startup_context_limit_bytes"] !== undefined) {
+      const limitErr = validateStartupContextLimit(obj["startup_context_limit_bytes"], "startup_context_limit_bytes");
+      if (limitErr) errors.push(limitErr);
     }
 
     // docs: optional array of documentation file paths
@@ -300,6 +305,7 @@ export class RigSpecSchema {
       summary: raw["summary"] as string | undefined,
       cultureFile: raw["culture_file"] as string | undefined,
       ...(typeof raw["shared_guidance_file"] === "string" ? { sharedGuidanceFile: raw["shared_guidance_file"] } : {}),
+      ...(typeof raw["startup_context_limit_bytes"] === "number" ? { startupContextLimitBytes: raw["startup_context_limit_bytes"] } : {}),
       permissionPolicy: raw["permission_policy"] as string | undefined,
       nonInterruptive: raw["non_interruptive"] as boolean | undefined,
       ...(raw["seat_slice"] === "rig" ? { seatSlice: "rig" as const } : {}),
@@ -1333,14 +1339,22 @@ function normalizeSessionSource(raw: unknown): import("./types.js").SessionSourc
   return undefined;
 }
 
+function validateStartupContextLimit(value: unknown, label: string): string | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? null : `${label}: must be a whole number of bytes, 1 or more`;
+}
+
 /** OPR.0.7.0.9 — a Claude member's own agent file, appended prompt file and plugin folders: paths beside the spec.
  *  #2044 — and its plugin channels, passed as Claude's `--channels`. */
 function validateClaudeAdditions(member: Record<string, unknown>, prefix: string, advisories: string[]): string[] {
   const errors: string[] = [];
-  for (const key of ["agent_file", "append_system_prompt_file", "guidance_file", "plugin_dirs", "plugin_channels"]) {
+  for (const key of ["agent_file", "append_system_prompt_file", "guidance_file", "startup_context_limit_bytes", "plugin_dirs", "plugin_channels"]) {
     if (member[key] !== undefined && member["runtime"] !== "claude-code") {
       errors.push(`${prefix}.${key}: only for Claude members (runtime claude-code)`);
     }
+  }
+  if (member["startup_context_limit_bytes"] !== undefined) {
+    const limitError = validateStartupContextLimit(member["startup_context_limit_bytes"], `${prefix}.startup_context_limit_bytes`);
+    if (limitError) errors.push(limitError);
   }
   for (const key of ["agent_file", "append_system_prompt_file", "guidance_file"]) {
     if (member[key] === undefined) continue;
@@ -1454,6 +1468,7 @@ function normalizePod(raw: Record<string, unknown>): RigSpecPod {
     ...(typeof m["agent_file"] === "string" ? { agentFile: m["agent_file"] } : {}),
     ...(typeof m["append_system_prompt_file"] === "string" ? { appendSystemPromptFile: m["append_system_prompt_file"] } : {}),
     ...(typeof m["guidance_file"] === "string" ? { guidanceFile: m["guidance_file"] } : {}),
+    ...(typeof m["startup_context_limit_bytes"] === "number" ? { startupContextLimitBytes: m["startup_context_limit_bytes"] } : {}),
     ...(Array.isArray(m["plugin_dirs"]) ? { pluginDirs: m["plugin_dirs"] as string[] } : {}),
     ...(Array.isArray(m["plugin_channels"]) ? { pluginChannels: m["plugin_channels"] as string[] } : {}),
     ...(m["cold_start"] === undefined ? {} : { coldStart: m["cold_start"] as boolean }),

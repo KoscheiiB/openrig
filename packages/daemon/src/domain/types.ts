@@ -1521,6 +1521,8 @@ export interface RigSpecPodMember {
   appendSystemPromptFile?: string;
   /** Claude members only: this seat's own guidance file beside the spec; replaces the pod's `guidance_file`. */
   guidanceFile?: string;
+  /** Claude members only: the most bytes this seat's startup sources should add up to; replaces the rig's `startup_context_limit_bytes`. */
+  startupContextLimitBytes?: number;
   pluginDirs?: string[];
   /** #2044 — Claude members only: `plugin:<name>@<marketplace>` entries, passed as one `--channels` on every launch. */
   pluginChannels?: string[];
@@ -1631,6 +1633,8 @@ export interface RigSpec {
   /** Guidance file beside the spec appended first to the system prompt of every Claude seat in the rig, ahead of its
    *  pod's or member's `guidance_file`. */
   sharedGuidanceFile?: string;
+  /** The most bytes a Claude seat's startup sources should add up to; `rig seat startup-report` flags a seat over it. */
+  startupContextLimitBytes?: number;
   /** OPR.0.4.8.3 Seam B: optional rig-level permission_policy REF (builtin:<name> or a
    *  spec-relative custom path). Absent = the floor. A per-member ref overrides this. */
   permissionPolicy?: string;

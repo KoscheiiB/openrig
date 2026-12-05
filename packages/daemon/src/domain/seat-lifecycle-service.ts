@@ -73,6 +73,7 @@ import { seatLaunchAdditionsReport } from "./seat-launch-additions.js";
 import { seatSkillPaths } from "./seat-skill-storage.js";
 import { neverStarted, recordStopBeforeStart } from "./seat-stop-before-start.js";
 import { resolveSeatKind, seatProcessOwner } from "./seat-kinds.js";
+import { seatStartupReport, type SeatStartupReport } from "./seat-startup-report.js";
 import { recordedProcessEnded, recordedProcessStillRunning } from "./reconciler.js";
 import { readProcessTable, readProcessTableCensusNow, type ProcessTableCensus, type ProcessTableRow } from "./process-table.js";
 import { applySelectedHome, readRuntimeHomeState, recordRuntimeHome, revertSelectedHome, RECORDABLE_HOME_RUNTIMES, type RecordRuntimeHomeResult, type RuntimeHomeRecordRef,
@@ -230,6 +231,7 @@ export interface SeatRefusal {
     /** #3253: an explicit fresh launch whose process limit can't be applied, refused before anything is stopped. */
     | ProcessLimitsCode
     | "runtime_home_unsupported"
+    | "startup_report_unsupported"
     | "permissions_to_not_a_person"
     | "permissions_to_unavailable";
   message: string;
@@ -855,6 +857,27 @@ export class SeatLifecycleService {
       return { ok: false, code: "runtime_home_unsupported", message: `A runtime home is reported for Claude Code and Codex seats; this seat runs ${runtime ?? "no runtime"}.` };
     }
     return { ok: true, seat, ...readRuntimeHomeState(this.db, this.sessionRegistry, seat.nodeId, runtime as typeof RECORDABLE_HOME_RUNTIMES[number]) };
+  }
+
+  /** What one Claude seat loads at start, by source (rig seat startup-report). Read only. */
+  startupReport(seatRef: string): ({ ok: true; report: SeatStartupReport } & { seat: SeatDescriptor }) | SeatRefusal {
+    const resolved = this.resolveSeat(seatRef);
+    if ("code" in resolved) return resolved;
+    const result = seatStartupReport(this.db, resolved.nodeId, (nodeId) => this.rigRepo.getNodeLaunchRecipe(nodeId));
+    return result.ok ? { ok: true, seat: this.describe(resolved), report: result.report } : { ok: false, code: result.code, message: result.message };
+  }
+
+  /** The startup report of every Claude seat in an active rig, one entry each. Read only. */
+  startupReports(): Array<SeatStartupReport> {
+    const reports: Array<SeatStartupReport> = [];
+    for (const rig of this.rigRepo.listRigs()) {
+      for (const entry of getNodeInventory(this.db, rig.id)) {
+        if (entry.runtime !== "claude-code" || !entry.nodeId) continue;
+        const result = seatStartupReport(this.db, entry.nodeId, (nodeId) => this.rigRepo.getNodeLaunchRecipe(nodeId));
+        if (result.ok) reports.push(result.report);
+      }
+    }
+    return reports;
   }
 
   /** Record an operator-selected runtime home for an existing seat's next launch (rig seat record-runtime-home): see

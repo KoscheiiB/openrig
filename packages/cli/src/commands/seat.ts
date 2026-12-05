@@ -1430,6 +1430,45 @@ Examples:
     });
 
   cmd
+    .command("startup-report")
+    .argument("[seat]", "Canonical session name or logical seat ref; omitted: every Claude seat in an active rig")
+    .option("--json", "JSON output for agents")
+    .description("Show what a Claude seat loads at start: bytes per source, the largest three, and whether it is over its spec limit")
+    .addHelpText("after", `
+Read-only, for Claude Code seats. Bytes are measured when you run it: the guidance
+files and prompt file OpenRig put in the seat's prompt (shared, pod, member,
+append_system_prompt_file), its agent_file, the project CLAUDE.md files Claude reads from the
+seat's folder up to the repository root, the user-level CLAUDE.md, and the startup
+files and text OpenRig sends. Hook output, tool and skill listings and MCP tool
+definitions aren't measured.
+The daemon records no first-turn token count per seat, so the token figure is an
+estimate (bytes / 4) and says so. startup_context_limit_bytes, in the rig spec or on a
+member, flags a seat whose sources add up to more and names the largest source to trim.
+Examples:
+  rig seat startup-report dev-impl@my-rig
+  rig seat startup-report --json`)
+    .action(async (seat: string | undefined, opts: { json?: boolean }) => {
+      const deps = getDeps();
+      const daemon = await getDaemonStatus(deps.lifecycleDeps);
+      if (!daemonStatusGuard(daemon, { json: opts.json })) return;
+      const client = deps.clientFactory(getDaemonUrl(daemon));
+      const res = await client.get<Record<string, unknown>>(`/api/seat/startup-report${seat ? `/${encodeURIComponent(seat)}` : ""}`);
+      if (opts.json) {
+        console.log(JSON.stringify(res.data, null, 2));
+        if (res.status >= 400) process.exitCode = res.status >= 500 ? 2 : 1;
+        return;
+      }
+      if (res.status >= 400) {
+        printSeatError(res.data as unknown as SeatStatusError, `Seat startup-report failed (HTTP ${res.status})`);
+        process.exitCode = res.status >= 500 ? 2 : 1;
+        return;
+      }
+      const reports = (seat ? [res.data["report"]] : res.data["seats"]) as StartupReportView[];
+      if (reports.length === 0) console.log("No Claude seats in an active rig.");
+      for (const report of reports) printStartupReport(report);
+    });
+
+  cmd
     .command("runtime-home")
     .argument("<seat>", "Canonical session name or logical seat ref")
     .option("--json", "JSON output for agents")
@@ -2401,6 +2440,37 @@ Examples:
   rig handover spec-writer@openrig-pm --source rebuild --reason degraded-incumbent
   rig handover spec-writer@openrig-pm --source discovered:01H... --reason mvp-proof --json`)
     .action((seat: string, opts: HandoverActionOpts) => runSeatHandover(seat, opts, getDeps()));
+}
+
+interface StartupReportView {
+  seat: { rigName: string | null; logicalId: string };
+  sources: Array<{ name: string; bytes: number }>;
+  totalBytes: number;
+  estimatedTokens: number;
+  estimate: string;
+  firstTurnTokens: number | null;
+  topSources: Array<{ name: string; bytes: number }>;
+  limitBytes: number | null;
+  overLimit: boolean | null;
+  trim?: { source: string; bytes: number };
+  notes: string[];
+}
+
+function printStartupReport(report: StartupReportView): void {
+  console.log(`${report.seat.logicalId}@${report.seat.rigName ?? "?"}: ${report.totalBytes} bytes at start`);
+  console.log(`  First-turn tokens: ${report.firstTurnTokens === null ? "not recorded" : report.firstTurnTokens}; about ${report.estimatedTokens} tokens (${report.estimate})`);
+  console.log("  Largest sources:");
+  for (const source of report.topSources) console.log(`    ${String(source.bytes).padStart(8)}  ${source.name}`);
+  if (report.sources.length > report.topSources.length) {
+    console.log("  All sources:");
+    for (const source of report.sources) console.log(`    ${String(source.bytes).padStart(8)}  ${source.name}`);
+  }
+  if (report.limitBytes !== null) {
+    console.log(report.overLimit
+      ? `  OVER the limit of ${report.limitBytes} bytes by ${report.totalBytes - report.limitBytes}; trim ${report.trim?.source} (${report.trim?.bytes} bytes), the largest source`
+      : `  Within the limit of ${report.limitBytes} bytes`);
+  }
+  for (const note of report.notes) console.log(`  Note: ${note}`);
 }
 
 function printEffortReport(data: Record<string, unknown>): void {
