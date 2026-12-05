@@ -691,13 +691,15 @@ describe("malformed topology stays a validation result", () => {
   });
 });
 
-describe("a Claude member's own agent, prompt file and plugin folders (OPR.0.7.0.9)", () => {
-  const withFields = (index: number, fields: Record<string, unknown>) => {
-    const rig = structuredClone(VALID_RIG);
-    Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
-    return rig;
-  };
+const withFields = (index: number, fields: Record<string, unknown>) => {
+  const rig = structuredClone(VALID_RIG);
+  Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
+  return rig;
+};
+const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
+const withRig = (fields: Record<string, unknown>) => ({ ...structuredClone(VALID_RIG), ...fields });
 
+describe("a Claude member's own agent, prompt file and plugin folders (OPR.0.7.0.9)", () => {
   it("reads the three named settings on a Claude member, as paths beside the spec", () => {
     const rig = withFields(0, { agent_file: "agents/reviewer.md", append_system_prompt_file: "prompts/house.md", plugin_dirs: ["plugins/review"] });
     expect(RigSpecSchema.validate(rig).valid).toBe(true);
@@ -710,7 +712,6 @@ describe("a Claude member's own agent, prompt file and plugin folders (OPR.0.7.0
   });
 
   it("says why it can't take them: another runtime, a path outside the spec's folder, or a malformed list", () => {
-    const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
     expect(errors(withFields(1, { agent_file: "agents/reviewer.md" }))).toMatch(/members\[1\]\.agent_file: only for Claude members/);
     expect(errors(withFields(0, { append_system_prompt_file: "/etc/prompt.md" }))).toMatch(/append_system_prompt_file: absolute paths are not allowed/);
     expect(errors(withFields(0, { plugin_dirs: ["../outside"] }))).toMatch(/plugin_dirs\[0\]: path traversal/);
@@ -720,13 +721,77 @@ describe("a Claude member's own agent, prompt file and plugin folders (OPR.0.7.0
   });
 });
 
-describe("a Claude member's own plugin channels (#2044)", () => {
-  const withFields = (index: number, fields: Record<string, unknown>) => {
+describe("guidance per pod or member, with shared rules in one place (#62)", () => {
+  const withPod = (fields: Record<string, unknown>) => {
     const rig = structuredClone(VALID_RIG);
-    Object.assign(rig.pods[0]!.members[index] as Record<string, unknown>, fields);
+    Object.assign(rig.pods[0] as Record<string, unknown>, fields);
     return rig;
   };
-  const errors = (rig: unknown) => RigSpecSchema.validate(rig).errors.join(" | ");
+
+  it("reads the rig, pod and member keys, and the codec writes them back", () => {
+    const rig = { ...withPod({ guidance_file: "guidance/pod.md" }), shared_guidance_file: "guidance/shared.md" };
+    (rig.pods[0]!.members[0] as Record<string, unknown>)["guidance_file"] = "guidance/member.md";
+    expect(RigSpecSchema.validate(rig)).toMatchObject({ valid: true, errors: [] });
+    const spec = RigSpecSchema.normalize(rig);
+    expect(spec.sharedGuidanceFile).toBe("guidance/shared.md");
+    expect(spec.pods[0]!.guidanceFile).toBe("guidance/pod.md");
+    expect(spec.pods[0]!.members[0]!.guidanceFile).toBe("guidance/member.md");
+    const again = RigSpecSchema.normalize(RigSpecCodec.parse(RigSpecCodec.serialize(spec)) as Record<string, unknown>);
+    expect(again.sharedGuidanceFile).toBe("guidance/shared.md");
+    expect(again.pods[0]!.guidanceFile).toBe("guidance/pod.md");
+    expect(again.pods[0]!.members[0]!.guidanceFile).toBe("guidance/member.md");
+  });
+
+  it("a spec with none of the keys has none of the fields and serializes without them", () => {
+    const spec = RigSpecSchema.normalize(structuredClone(VALID_RIG));
+    expect("sharedGuidanceFile" in spec).toBe(false);
+    expect("guidanceFile" in spec.pods[0]!).toBe(false);
+    expect("guidanceFile" in spec.pods[0]!.members[0]!).toBe(false);
+    expect(RigSpecCodec.serialize(spec)).not.toContain("guidance");
+  });
+
+  it("refuses an absolute path, a traversal and a non-path at each level, like append_system_prompt_file", () => {
+    expect(errors(withRig({ shared_guidance_file: "/etc/rules.md" }))).toMatch(/shared_guidance_file: absolute paths are not allowed/);
+    expect(errors(withRig({ shared_guidance_file: "../rules.md" }))).toMatch(/shared_guidance_file: path traversal/);
+    expect(errors(withRig({ shared_guidance_file: 7 }))).toMatch(/shared_guidance_file: must be a path beside the spec/);
+    expect(errors(withPod({ guidance_file: "/etc/pod.md" }))).toMatch(/pods\[0\]\.guidance_file: absolute paths are not allowed/);
+    expect(errors(withPod({ guidance_file: "a/../../pod.md" }))).toMatch(/pods\[0\]\.guidance_file: path traversal/);
+    expect(errors(withPod({ guidance_file: "" }))).toMatch(/pods\[0\]\.guidance_file: must be a path beside the spec/);
+    expect(errors(withFields(0, { guidance_file: "/etc/member.md" }))).toMatch(/members\[0\]\.guidance_file: absolute paths are not allowed/);
+    expect(errors(withFields(0, { guidance_file: ["x.md"] }))).toMatch(/members\[0\]\.guidance_file: must be a path beside the spec/);
+  });
+
+  it("takes a member's own guidance_file on Claude members only, and names the key on any other runtime", () => {
+    expect(errors(withFields(1, { guidance_file: "guidance/member.md" }))).toMatch(/members\[1\]\.guidance_file: only for Claude members/);
+  });
+});
+
+describe("a limit on a seat's startup sources (#26)", () => {
+  it("reads the rig and member keys, and the codec writes them back; a spec without them has none", () => {
+    const rig = withRig({ startup_context_limit_bytes: 60000 });
+    (rig.pods[0]!.members[0] as Record<string, unknown>)["startup_context_limit_bytes"] = 90000;
+    expect(RigSpecSchema.validate(rig)).toMatchObject({ valid: true, errors: [] });
+    const spec = RigSpecSchema.normalize(rig);
+    expect(spec.startupContextLimitBytes).toBe(60000);
+    expect(spec.pods[0]!.members[0]!.startupContextLimitBytes).toBe(90000);
+    const again = RigSpecSchema.normalize(RigSpecCodec.parse(RigSpecCodec.serialize(spec)) as Record<string, unknown>);
+    expect(again.startupContextLimitBytes).toBe(60000);
+    expect(again.pods[0]!.members[0]!.startupContextLimitBytes).toBe(90000);
+    const plain = RigSpecSchema.normalize(structuredClone(VALID_RIG));
+    expect("startupContextLimitBytes" in plain).toBe(false);
+    expect(RigSpecCodec.serialize(plain)).not.toContain("startup_context_limit_bytes");
+  });
+
+  it("wants a whole number of bytes, 1 or more, and on a Claude member only", () => {
+    for (const bad of [0, -1, 1.5, "100", null, true]) {
+      expect(errors(withRig({ startup_context_limit_bytes: bad })), JSON.stringify(bad)).toMatch(/^startup_context_limit_bytes: must be a whole number of bytes, 1 or more/);
+      expect(errors(withFields(0, { startup_context_limit_bytes: bad })), JSON.stringify(bad)).toMatch(/members\[0\]\.startup_context_limit_bytes: must be a whole number of bytes/);
+    }
+    expect(errors(withFields(1, { startup_context_limit_bytes: 1000 }))).toMatch(/members\[1\]\.startup_context_limit_bytes: only for Claude members/);
+  });
+});
+
+describe("a Claude member's own plugin channels (#2044)", () => {
 
   it("reads plugin entries on a Claude member, in order, and the codec writes them back", () => {
     const rig = withFields(0, { plugin_channels: ["plugin:example-channel@example", "plugin:a.b_c-1@market_place.2"] });

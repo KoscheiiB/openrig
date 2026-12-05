@@ -534,6 +534,32 @@ describe("RigRepository launch_wrapper persistence (#2328)", () => {
   });
 });
 
+describe("a stored launch recipe's guidance and start-up limit", () => {
+  const spec = (change: (draft: any) => void) => {
+    const draft = { version: "0.2", name: "g", edges: [], sharedGuidanceFile: "g/shared.md", startupContextLimitBytes: 4096,
+      pods: [{ id: "dev", label: "Dev", guidanceFile: "g/pod.md", edges: [], members: [{ id: "w", agentRef: "local:a", profile: "default", runtime: "claude-code", cwd: ".", guidanceFile: "g/own.md", startupContextLimitBytes: 100 }] }] };
+    change(draft);
+    return draft;
+  };
+  it.each([
+    ["a valid one", () => {}, true],
+    ["a shared guidance file that is not text", (d: any) => { d.sharedGuidanceFile = 5; }, false],
+    ["a pod guidance file that is not text", (d: any) => { d.pods[0].guidanceFile = 5; }, false],
+    ["a rig limit of zero", (d: any) => { d.startupContextLimitBytes = 0; }, false],
+    ["a rig limit that is not whole", (d: any) => { d.startupContextLimitBytes = 1.5; }, false],
+    ["a member limit that is negative", (d: any) => { d.pods[0].members[0].startupContextLimitBytes = -1; }, false],
+  ] as const)("reads %s", (_name, change, readable) => {
+    const db = createFullTestDb();
+    try {
+      const repo = new RigRepository(db);
+      const rig = repo.createRig("g");
+      const node = repo.addNode(rig.id, "dev.w", { runtime: "claude-code" });
+      db.prepare("UPDATE nodes SET launch_recipe_json = ? WHERE id = ?").run(JSON.stringify({ version: 1, rigRoot: "/tmp", rigSpec: spec(change) }), node.id);
+      expect(repo.getNodeLaunchRecipe(node.id) !== null).toBe(readable);
+    } finally { db.close(); }
+  });
+});
+
 describe("RigRepository process_limits persistence (#3253)", () => {
   let db: Database.Database;
   let repo: RigRepository;

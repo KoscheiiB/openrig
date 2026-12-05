@@ -10,6 +10,7 @@ import type { NodeBinding, ResolvedStartupFile } from "../src/domain/runtime-ada
 import { isAttentionRequiredReadinessCode } from "../src/domain/runtime-adapter.js";
 import type { ProjectionPlan, ProjectionEntry } from "../src/domain/projection-planner.js";
 import type { TmuxAdapter } from "../src/adapters/tmux.js";
+import { claudeCredentialDenyRules } from "../src/adapters/kernel-authority.js";
 import { claudePostureFlag } from "../src/adapters/yolo-mode.js";
 import { resolveReadinessTimeoutMs } from "../src/domain/readiness-timeout.js";
 import { claudeCommandSessionToken } from "../src/domain/native-process-lineage.js";
@@ -73,10 +74,34 @@ it.each(["fresh", "resume", "fork"] as const)("delivers oversized composed Claud
     const command = vi.mocked(tmux.sendText).mock.calls[0]![1];
     const file = /--settings'? '([^']+\.json)'/.exec(command)?.[1];
     expect(file).toBeDefined();
-    expect(JSON.parse(fs.readFileSync(file!, "utf8")).permissions.deny).toEqual(deny);
+    expect(JSON.parse(fs.readFileSync(file!, "utf8")).permissions.deny).toEqual([...deny, ...claudeCredentialDenyRules()]);
     expect(fs.statSync(file!).mode & 0o777).toBe(0o600);
     expect(command).not.toContain(deny[0]);
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
+});
+
+it("a launch's own config folder joins the credential deny rules", async () => {
+  const tmux = mockTmux();
+  const adapter = new ClaudeCodeAdapter({ tmux, fsOps: mockFs(), stateDir: os.tmpdir(), sleep: async () => {} });
+  const result = await adapter.launchHarness({ ...makeBinding(), claudePermissions: { deny: ["Read(./x)"] },
+    claudeLaunch: { args: [], configDir: "/accounts/work", warnings: [] } }, { name: "dev-builder@workshop" });
+  expect(result).toMatchObject({ ok: true });
+  const command = vi.mocked(tmux.sendText).mock.calls[0]![1];
+  const settings = JSON.parse(/'--settings' '([^']+)'/.exec(command)![1]!);
+  expect(settings.permissions.deny).toContain("Read(//accounts/work/.credentials.json)");
+  expect(settings.permissions.deny).toContain("Bash(*/accounts/work/settings.json*)");
+});
+
+it("a seat's own HOME and config folder from its env join the credential deny rules", async () => {
+  const tmux = mockTmux();
+  const claudeManagedLaunch = { seatEnvLocations: () => ({ home: "/homes/seat", configDir: "/env/claude" }) } as never;
+  const adapter = new ClaudeCodeAdapter({ tmux, fsOps: mockFs(), stateDir: os.tmpdir(), sleep: async () => {}, claudeManagedLaunch });
+  const result = await adapter.launchHarness({ ...makeBinding(), claudePermissions: { deny: ["Read(./x)"] } }, { name: "dev-builder@workshop" });
+  expect(result).toMatchObject({ ok: true });
+  const command = vi.mocked(tmux.sendText).mock.calls[0]![1];
+  const settings = JSON.parse(/'--settings' '([^']+)'/.exec(command)![1]!);
+  expect(settings.permissions.deny).toContain("Bash(*/homes/seat/.claude/settings.json*)");
+  expect(settings.permissions.deny).toContain("Read(//env/claude/.credentials.json)");
 });
 
 it("checks the captured settings actually sent on a provider continuation", async () => {

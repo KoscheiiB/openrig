@@ -50,6 +50,10 @@ function isStringRecord(value: unknown): value is Record<string, string> {
     && Object.values(value).every((entry) => typeof entry === "string");
 }
 
+function isStoredStartupLimit(value: unknown): boolean {
+  return value === undefined || (typeof value === "number" && Number.isSafeInteger(value) && value >= 1);
+}
+
 function isStoredSessionSource(value: unknown): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const source = value as Record<string, unknown>;
@@ -162,6 +166,8 @@ function isStoredRigSpec(value: unknown): value is NodeLaunchRecipe["rigSpec"] {
   if (spec.seatSlice !== undefined && spec.seatSlice !== "rig") return false;
   if (spec.defaultOnboardingPack !== undefined && typeof spec.defaultOnboardingPack !== "boolean") return false;
   if (spec.permissionPolicy !== undefined && typeof spec.permissionPolicy !== "string") return false;
+  if (spec.sharedGuidanceFile !== undefined && typeof spec.sharedGuidanceFile !== "string") return false;
+  if (!isStoredStartupLimit(spec.startupContextLimitBytes)) return false;
   if (spec.env !== undefined && !isStringRecord(spec.env)) return false;
   if (spec.managedBlocks !== undefined) {
     if (spec.managedBlocks === null || typeof spec.managedBlocks !== "object" || Array.isArray(spec.managedBlocks)) return false;
@@ -179,6 +185,7 @@ function isStoredRigSpec(value: unknown): value is NodeLaunchRecipe["rigSpec"] {
       || !Array.isArray(candidate.members) || candidate.members.length === 0) return false;
     if (candidate.continuityPolicy !== undefined && !isStoredContinuityPolicy(candidate.continuityPolicy)) return false;
     if (candidate.startup !== undefined && !isStoredStartupBlock(candidate.startup)) return false;
+    if (candidate.guidanceFile !== undefined && typeof candidate.guidanceFile !== "string") return false;
     return candidate.members.every((member) => {
       if (member === null || typeof member !== "object" || Array.isArray(member)) return false;
       const entry = member as Record<string, unknown>;
@@ -197,6 +204,8 @@ function isStoredRigSpec(value: unknown): value is NodeLaunchRecipe["rigSpec"] {
         && (entry.launchWrapper === undefined || isValidStoredRecipeLaunchWrapper(entry.launchWrapper, entry.runtime))
         && (entry.agentFile === undefined || typeof entry.agentFile === "string")
         && (entry.appendSystemPromptFile === undefined || typeof entry.appendSystemPromptFile === "string")
+        && (entry.guidanceFile === undefined || typeof entry.guidanceFile === "string")
+        && isStoredStartupLimit(entry.startupContextLimitBytes)
         && (entry.pluginDirs === undefined
           || (Array.isArray(entry.pluginDirs) && entry.pluginDirs.every((dir) => typeof dir === "string")))
         && (entry.pluginChannels === undefined
@@ -225,6 +234,11 @@ export interface RigStartupLayers {
   startup?: StartupBlock;
   defaultOnboardingPack?: boolean;
   podStartupFiles?: Record<string, StartupFile[]>;
+  /** The rig's shared guidance file, each pod's guidance file by pod id and the rig's start-up limit, all as declared, so a
+   *  seat added later is guided and checked as an original seat is. Guidance paths resolve against `root`. */
+  sharedGuidanceFile?: string;
+  podGuidanceFiles?: Record<string, string>;
+  startupContextLimitBytes?: number;
   /** Export-only authored actions, never inherited by seats added later. */
   podStartupActions?: Record<string, StartupBlock["actions"]>;
   /** Validated declarations for seats created without a first launch. One source per materialization. */

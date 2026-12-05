@@ -34,11 +34,11 @@ interface FakeCaptureResult {
 }
 
 class FakeSessionTransport {
-  public calls: Array<{ sessionName: string; lines?: number }> = [];
+  public calls: Array<{ sessionName: string; lines?: number; redact?: boolean }> = [];
   public response: FakeCaptureResult = { ok: true, sessionName: "x", content: "captured\nline2", lines: 50 };
 
-  async capture(sessionName: string, opts?: { lines?: number }): Promise<FakeCaptureResult> {
-    this.calls.push({ sessionName, lines: opts?.lines });
+  async capture(sessionName: string, opts?: { lines?: number; redact?: boolean }): Promise<FakeCaptureResult> {
+    this.calls.push({ sessionName, lines: opts?.lines, redact: opts?.redact });
     return { ...this.response, sessionName };
   }
 }
@@ -88,6 +88,7 @@ describe("GET /api/rigs/:rigId/nodes/:logicalId/preview (PL-018)", () => {
     expect(body.lines).toBe(50);
     expect(body.sessionName).toBe("velocity-driver@openrig-velocity");
     expect(body.capturedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(transport.calls[0]!.redact).toBe(true);
   });
 
   it("rate limiter caches subsequent requests within the window", async () => {
@@ -178,6 +179,7 @@ describe("GET /api/sessions/:sessionName/preview (PL-018 alias)", () => {
     const body = await res.json() as { content: string; sessionName: string; lines: number };
     expect(body.sessionName).toBe("velocity-driver@openrig-velocity");
     expect(transport.calls[0].sessionName).toBe("velocity-driver@openrig-velocity");
+    expect(transport.calls[0].redact).toBe(true);
   });
 
   it("503 when SessionTransport unavailable on alias too", async () => {

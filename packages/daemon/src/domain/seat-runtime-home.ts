@@ -38,6 +38,22 @@ export function seatAccountHome(db: Database.Database, nodeId: string | null | u
   return row.account_home;
 }
 
+/** The HOME a seat's stored `env:` declares (member, then rig), when it is an absolute path. */
+export function seatDeclaredHomeDir(db: Database.Database, nodeId: string | null | undefined): string | undefined {
+  if (!nodeId) return undefined;
+  let row: { member: string | null; rig: string | null } | undefined;
+  try {
+    row = db.prepare(`SELECT n.env_json AS member, r.env_json AS rig FROM nodes n JOIN rigs r ON r.id = n.rig_id WHERE n.id = ?`)
+      .get(nodeId) as typeof row;
+  } catch { return undefined; }
+  for (const json of [row?.member, row?.rig]) {
+    const value = parseStoredSeatEnv(json)?.["HOME"];
+    if (value === undefined) continue;
+    return path.isAbsolute(value) ? path.normalize(value) : undefined;
+  }
+  return undefined;
+}
+
 /** A seat's own runtime home, read from its stored `env:` (member, then rig, as the launch merges them). It covers only
  *  the declaration: the daemon's explicit value and the native default stay with each caller, so a seat that declares
  *  nothing resolves exactly as before. A configured home names where the seat's runtime looks; it isn't proof of which

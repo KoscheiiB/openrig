@@ -250,6 +250,43 @@ describe("rig capture reports the input box for agent seats only, leaving the pa
     expect(shell).toEqual({ ok: true, sessionName: "seat@rig", content: "plain 20", lines: 20 });
   });
 
+  it("masks credential-shaped text in the input box and the screen when the reader is outside the daemon", async () => {
+    const key = "sk-" + "Fake".repeat(5);
+    const { screen, row } = withPrompt("claude-code-2.1.296/openrig-seat-accept-edits-idle.txt", "❯", key);
+    const { make, capturePaneContent } = await makeTransport(async (at) => cursorAt(2 + key.length, at), screen);
+    capturePaneContent.mockImplementation(async (_s: string, lines: number, opts?: { escapeSequences?: boolean; joinWrappedLines?: boolean }) =>
+      opts?.escapeSequences ? screen : `key ${opts?.joinWrappedLines ? key : key.slice(0, 8) + "\n" + key.slice(8)} ${lines}`);
+    const result = await make("claude-code").capture("seat@rig", { inputBox: true, redact: true });
+    expect(result).toMatchObject({ ok: true, inputBox: { input: { startRow: row, text: "[REDACTED]" } } });
+    expect(JSON.stringify(result)).not.toContain("Fake");
+    expect((result as { content: string }).content).toContain("[REDACTED]");
+  });
+
+  it("when the rows and the joined read differ, it reads both again once; if they still differ, a wrapped token is masked anyway", async () => {
+    const key = "sk-" + "Fake".repeat(5);
+    const wrapped = `key ${key.slice(0, 8)}\n${key.slice(8)} 20`;
+    const plainReads = (reads: Array<[string, string]>) => {
+      let call = 0;
+      return async (_s: string, _lines: number, opts?: { escapeSequences?: boolean; joinWrappedLines?: boolean }) => {
+        if (opts?.escapeSequences) return "screen";
+        const pair = reads[Math.min(Math.floor(call / 2), reads.length - 1)]!;
+        return pair[call++ % 2];
+      };
+    };
+    const settled = await makeTransport(async (at) => cursorAt(2, at));
+    settled.capturePaneContent.mockImplementation(plainReads([["moved on", `key ${key} 20`], [wrapped, `key ${key} 20`]]));
+    const again = await settled.make("claude-code").capture("seat@rig", { redact: true });
+    expect(again).toMatchObject({ ok: true, content: expect.stringContaining("[REDACTED]") });
+    expect(JSON.stringify(again)).not.toContain("Fake");
+    expect(settled.capturePaneContent).toHaveBeenCalledTimes(4);
+    const stuck = await makeTransport(async (at) => cursorAt(2, at));
+    stuck.capturePaneContent.mockImplementation(plainReads([[wrapped, "something else"]]));
+    const out = await stuck.make("claude-code").capture("seat@rig", { redact: true });
+    expect(out).toMatchObject({ ok: true, content: expect.stringContaining("[REDACTED]") });
+    expect(JSON.stringify(out)).not.toContain("Fake");
+    expect(stuck.capturePaneContent).toHaveBeenCalledTimes(4);
+  });
+
   it("a caller that doesn't ask (the preview routes, attention recovery) gets main's result with no extra reads", async () => {
     const { make, capturePaneContent, cursor } = await makeTransport(async (row) => cursorAt(2, row));
     const agent = await make("claude-code").capture("seat@rig", { lines: 50 });

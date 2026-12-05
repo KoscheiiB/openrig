@@ -47,13 +47,13 @@ export const TRANSCRIPT_SECRET_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
- * Replace each credential match with the literal `[REDACTED]`, keeping everything around it, and the pattern's
+ * Replace each credential match with `marker` (`[REDACTED]` unless a caller names another), keeping everything around it, and the pattern's
  * first capture group when it has one. Pure function; no side effects.
  */
-export function redactTranscriptContent(text: string): string {
+export function redactTranscriptContent(text: string, marker = "[REDACTED]"): string {
   let out = text;
   for (const pattern of TRANSCRIPT_SECRET_PATTERNS) {
-    out = out.replace(pattern, (_match, kept: unknown) => `${typeof kept === "string" ? kept : ""}[REDACTED]`);
+    out = out.replace(pattern, (_match, kept: unknown) => `${typeof kept === "string" ? kept : ""}${marker}`);
   }
   return out;
 }
@@ -62,4 +62,77 @@ export function redactTranscriptContent(text: string): string {
  *  carry `lastIndex` between calls. */
 export function hasTranscriptSecret(text: string): boolean {
   return TRANSCRIPT_SECRET_PATTERNS.some((pattern) => new RegExp(pattern.source, pattern.flags.replace("g", "")).test(text));
+}
+
+const visibleAt = (text: string): number[] => {
+  const at: number[] = [];
+  for (let i = 0; i < text.length; i++) if (!/\s/.test(text[i]!)) at.push(i);
+  return at;
+};
+
+const firstAtOrAfter = (sorted: number[], value: number): number => {
+  let low = 0, high = sorted.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (sorted[mid]! < value) low = mid + 1; else high = mid;
+  }
+  return low;
+};
+
+/**
+ * Mask credentials in a pane's rows when a long one is wrapped across rows. `joined` is the same screen read with its
+ * wrapped rows joined, so a token is whole there; each match is mapped back by the order of the visible characters, which
+ * the two reads share, and the rows keep their line breaks: the first row of a token carries `[REDACTED]` and the rest of
+ * its characters are dropped. When the two reads disagree (the screen changed between them) or the joined read is
+ * missing, a row break is treated as a possible wrap, so a token that crosses one is masked: once with every break
+ * closed up, and once with only the breaks after a full-width row closed up (a shorter row ended its line).
+ */
+export function redactWrappedContent(rows: string, joined: string | null): string {
+  if (joined === null || !wrappedReadsAgree(rows, joined)) {
+    const lines = rows.split("\n");
+    const width = Math.max(...lines.map((line) => line.length));
+    const closed = lines.join("");
+    const closedAtFullRows = lines.map((line, i) => (i < lines.length - 1 && line.length < width ? `${line} ` : line)).join("");
+    return redactMatches(rows, closed, closedAtFullRows);
+  }
+  return redactMatches(rows, joined);
+}
+
+/** Whether the rows read and the joined read hold the same visible characters in the same order. */
+export function wrappedReadsAgree(rows: string, joined: string | null): boolean {
+  if (joined === null) return false;
+  const rowAt = visibleAt(rows), joinedAt = visibleAt(joined);
+  return rowAt.length === joinedAt.length && rowAt.every((at, i) => rows[at] === joined[joinedAt[i]!]);
+}
+
+function redactMatches(rows: string, ...joinedReads: string[]): string {
+  const rowAt = visibleAt(rows);
+  const spans: Array<[number, number]> = [];
+  for (const joined of joinedReads) {
+    const joinedAt = visibleAt(joined);
+    for (const pattern of TRANSCRIPT_SECRET_PATTERNS) {
+      for (const match of joined.matchAll(pattern)) {
+        const start = match.index + (typeof match[1] === "string" ? match[1].length : 0);
+        const from = firstAtOrAfter(joinedAt, start), to = firstAtOrAfter(joinedAt, match.index + match[0].length);
+        if (from < to) spans.push([from, to]);
+      }
+    }
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  const hidden = new Uint8Array(rowAt.length);
+  const opens = new Set<number>();
+  let reach = 0;
+  for (const [from, to] of spans) {
+    if (from >= reach) opens.add(from);
+    for (let rank = from; rank < to; rank++) hidden[rank] = 1;
+    reach = Math.max(reach, to);
+  }
+  let out = "", rank = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (rowAt[rank] !== i) { out += rows[i]; continue; }
+    if (opens.has(rank)) out += "[REDACTED]";
+    if (!hidden[rank]) out += rows[i];
+    rank++;
+  }
+  return redactTranscriptContent(out);
 }

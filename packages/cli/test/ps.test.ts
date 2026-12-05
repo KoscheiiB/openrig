@@ -1156,6 +1156,34 @@ describe("Ps CLI", () => {
       });
       expect(tableLogs.join("\n")).not.toContain("WRAPPER");
     });
+
+    it("ps --nodes --json, --full, and --fields project guidanceFiles when a seat has them and omit them when absent (#62)", async () => {
+      psData = [
+        { rigId: "rig-1", name: "test-rig", rigName: "test-rig", nodeCount: 2, runningCount: 2, status: "running", lifecycleState: "running", uptime: "1m", latestSnapshot: null },
+      ];
+      const base = { rigId: "rig-1", rigName: "test-rig", podId: "pod-1", podNamespace: "dev", nodeKind: "agent", runtime: "claude-code",
+        sessionStatus: "running", startupStatus: "ready", restoreOutcome: "n-a", lifecycleState: "running", tmuxAttachCommand: null, resumeCommand: null, latestError: null };
+      nodesData["rig-1"] = [
+        { ...base, logicalId: "dev.impl", canonicalSessionName: "dev-impl@test-rig", guidanceFiles: ["guidance/shared.md", "guidance/pod.md"] },
+        { ...base, logicalId: "dev.plain", canonicalSessionName: "dev-plain@test-rig" },
+      ];
+      for (const extra of [[], ["--full"]]) {
+        const { logs } = await captureLogs(async () => {
+          await makeCmd().parseAsync(["node", "rig", "ps", "--nodes", "-A", "--json", ...extra]);
+        });
+        const parsed = JSON.parse(logs.join(""));
+        expect(parsed[0].guidanceFiles).toEqual(["guidance/shared.md", "guidance/pod.md"]);
+        expect("guidanceFiles" in parsed[1]).toBe(false);
+      }
+      const { logs: fieldsLogs, exitCode } = await captureLogs(async () => {
+        await makeCmd().parseAsync(["node", "rig", "ps", "--nodes", "-A", "--json", "--fields", "logicalId,guidanceFiles"]);
+      });
+      expect(exitCode).toBeUndefined();
+      expect(JSON.parse(fieldsLogs.join("")).entries).toEqual([
+        { logicalId: "dev.impl", guidanceFiles: ["guidance/shared.md", "guidance/pod.md"] },
+        { logicalId: "dev.plain" },
+      ]);
+    });
   });
 });
 

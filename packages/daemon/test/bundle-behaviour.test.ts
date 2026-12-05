@@ -122,6 +122,25 @@ describe("archive-only bundle behaviour", () => {
     expect(view.unknownBeforeLaunch).toEqual(expect.arrayContaining([expect.objectContaining({ subject: "claude/plugins/absent", seat: "build.worker" })]));
   });
 
+  it("shows the shared, pod and member guidance files before install, member over pod (#62)", () => {
+    const files = fixture();
+    files.set("rig.yaml", files.get("rig.yaml")!.replace("name: demo\n", "name: demo\nshared_guidance_file: guidance/shared.md\n")
+      .replace("- id: build\n", "- id: build\n  guidance_file: guidance/pod.md\n"));
+    files.set("guidance/shared.md", "Shared rules.\n");
+    files.set("guidance/pod.md", "Pod rules.\n");
+    const pod = inspect(files);
+    if (pod.state !== "generated") throw new Error(pod.reason);
+    expect(pod.toldFiles.filter((f) => f.kind === "launch_guidance")).toEqual([
+      expect.objectContaining({ seat: "build.worker", pathOrRef: "guidance/shared.md", resolution: "archive", sourceRefs: [{ path: "rig.yaml", field: "shared_guidance_file" }] }),
+      expect.objectContaining({ seat: "build.worker", pathOrRef: "guidance/pod.md", resolution: "archive", sourceRefs: [{ path: "rig.yaml", field: "pods.build.guidance_file" }] }),
+    ]);
+    expect(pod.writes.filter((w) => w.destinationBase === "openrig_seat_storage").map((w) => w.path)).toEqual(["additions/system-prompt.md", "additions/system-prompt.md"]);
+    files.set("rig.yaml", files.get("rig.yaml")!.replace("    profile: default\n", "    profile: default\n    guidance_file: guidance/member.md\n"));
+    const member = inspect(files);
+    if (member.state !== "generated") throw new Error(member.reason);
+    expect(member.toldFiles.filter((f) => f.kind === "launch_guidance").map((f) => f.pathOrRef)).toEqual(["guidance/shared.md", "guidance/member.md"]);
+  });
+
   it("names a Claude member's plugin channels as needs before install, and writes nothing for them (#2044)", () => {
     const files = fixture();
     files.set("rig.yaml", files.get("rig.yaml")!.replace("    profile: default\n", "    profile: default\n"

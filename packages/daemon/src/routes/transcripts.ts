@@ -270,7 +270,7 @@ export function transcriptRoutes(): Hono {
       return c.json({ error: transcriptIngestError(sessionName, ingestHealth), ingestHealth }, 503);
     }
 
-    return c.json({ session: sessionName, pattern, matches: matches.map(redactTranscriptContent), ingestHealth });
+    return c.json({ session: sessionName, pattern: redactTranscriptContent(pattern), matches: matches.map((match) => redactTranscriptContent(match)), ingestHealth });
   });
 
   // GET /:session/full — return the full transcript content for a session.

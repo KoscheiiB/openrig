@@ -202,6 +202,44 @@ describe("rig seat set-permissions", () => {
   });
 });
 
+describe("rig seat startup-report (#26)", () => {
+  const report = { seat: { rigName: "homes", logicalId: "dev.impl" }, sources: [{ name: "project_claude_md: CLAUDE.md", bytes: 900 }, { name: "pod_guidance: g/pod.md", bytes: 100 },
+    { name: "user_claude_md", bytes: 50 }, { name: "startup_text", bytes: 10 }],
+    totalBytes: 1060, estimatedTokens: 265, estimate: "estimate: bytes / 4",
+    topSources: [{ name: "project_claude_md: CLAUDE.md", bytes: 900 }, { name: "pod_guidance: g/pod.md", bytes: 100 }, { name: "user_claude_md", bytes: 50 }],
+    limitBytes: 1000, overLimit: true, trim: { source: "project_claude_md: CLAUDE.md", bytes: 900 }, notMeasured: "not measured: hook output", notes: [] };
+
+  it("asks for one seat and prints its largest sources, the labelled estimate and the source to trim", async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    const deps = makeDeps({ status: 200, data: { ok: true, report } }, calls);
+    const { logs } = await captureLogs(() => makeCommand(deps).parseAsync(["node", "rig", "seat", "startup-report", "dev-impl@homes"]).then(() => {}));
+    expect(calls).toEqual([{ path: "/api/seat/startup-report/dev-impl%40homes", body: undefined }]);
+    const text = logs.join("\n");
+    expect(text).toContain("dev.impl@homes: 1060 bytes at start");
+    expect(text).toContain("1060 bytes at start, about 265 tokens (estimate: bytes / 4)");
+    expect(text).not.toContain("First-turn");
+    expect(text.match(/project_claude_md: CLAUDE.md/g)).toHaveLength(2);
+    expect(text).toContain("* ");
+    expect(text.match(/^Note: not measured: hook output$/m)).not.toBeNull();
+    expect(text).toContain("OVER the limit of 1000 bytes by 60; trim project_claude_md: CLAUDE.md (900 bytes), the largest source");
+  });
+
+  it("without a seat asks for every Claude seat, and --json passes the daemon's answer through", async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    const deps = makeDeps({ status: 200, data: { seats: [report] } }, calls);
+    const { logs } = await captureLogs(() => makeCommand(deps).parseAsync(["node", "rig", "seat", "startup-report", "--json"]).then(() => {}));
+    expect(calls).toEqual([{ path: "/api/seat/startup-report", body: undefined }]);
+    expect(JSON.parse(logs.join(""))).toEqual({ seats: [report] });
+  });
+
+  it("prints a refusal and exits non-zero for a seat that isn't a Claude seat", async () => {
+    const deps = makeDeps({ status: 409, data: { ok: false, code: "startup_report_unsupported", message: "The startup report is for Claude Code seats; this seat runs codex." } }, []);
+    const { errors, exitCode } = await captureLogs(() => makeCommand(deps).parseAsync(["node", "rig", "seat", "startup-report", "dev-codex@homes"]).then(() => {}));
+    expect(errors.join("\n")).toContain("this seat runs codex");
+    expect(exitCode).toBe(1);
+  });
+});
+
 describe("rig seat runtime-home and record-runtime-home", () => {
   const args = ["node", "rig", "seat", "record-runtime-home", "dev-impl@homes", "--home", "/homes/codex-b", "--expect-occupant", "gen-1",
     "--expect-original", "none", "--expect-revision", "0", "--reason", "home after recovery"];

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanSeatSkills, hasSeatSkillRecords, rehydrateSeatSkills, seatSkillPaths, type SeatSkillPaths } from "../src/domain/seat-skill-storage.js";
@@ -572,5 +572,104 @@ describe("a seat's plugin channels (#2044)", () => {
     expect(prepareSeatLaunchAdditions(withFiles, { ...sources().input, pluginChannels: CHANNELS }).ok).toBe(true);
     expect(carrySeatLaunchAdditions(withFiles, fork2)).toEqual({ status: "carried", kept: true, omitted: [] });
     expect(seatLaunchAdditions(fork2)).toMatchObject({ agent: "openrig:reviewer", pluginChannels: CHANNELS });
+  });
+});
+
+describe("guidance files in a seat's prompt (#62)", () => {
+  const paths = () => seatSkillPaths({ rigId: "rig-1", logicalId: "dev.impl", runtime: "claude-code" });
+  const files = () => {
+    const dir = scratch("seat-guidance-src-");
+    writeFileSync(join(dir, "shared.md"), "Shared rules.\n");
+    writeFileSync(join(dir, "pod.md"), "Pod rules.\n\n\n");
+    writeFileSync(join(dir, "own.md"), "Own prompt.\n");
+    return {
+      shared: { kind: "shared_guidance" as const, ref: "g/shared.md", file: join(dir, "shared.md") },
+      pod: { kind: "pod_guidance" as const, ref: "g/pod.md", file: join(dir, "pod.md") },
+      own: join(dir, "own.md"),
+    };
+  };
+
+  it("writes one prompt file holding shared, then pod, then the seat's own append file, and records what it holds", () => {
+    const { shared, pod, own } = files();
+    const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, pod], appendSystemPromptFile: own, appendSystemPromptRef: "own.md" });
+    expect(prepared.ok, JSON.stringify(prepared)).toBe(true);
+    if (!prepared.ok) return;
+    const prompt = prepared.additions.appendSystemPromptFile!;
+    expect(prompt.startsWith(paths().root + "/")).toBe(true);
+    expect(readFileSync(prompt, "utf8")).toBe("Shared rules.\n\nPod rules.\n\nOwn prompt.\n");
+    expect(prepared.additions.promptSources).toEqual([
+      { kind: "shared_guidance", file: "g/shared.md", bytes: 14 },
+      { kind: "pod_guidance", file: "g/pod.md", bytes: 13 },
+      { kind: "append_system_prompt_file", file: "own.md", bytes: 12 },
+    ]);
+    expect(seatLaunchAdditions(paths())).toEqual(prepared.additions);
+    expect(seatLaunchAdditionArgs(prepared.additions)).toEqual(["--append-system-prompt-file", prompt]);
+  });
+
+  it("works with guidance alone, and a seat with no guidance keeps the plain copy and no record of sources", () => {
+    const { shared, own } = files();
+    const alone = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared] });
+    expect(alone.ok && readFileSync(alone.additions.appendSystemPromptFile!, "utf8")).toBe("Shared rules.\n");
+    const plain = prepareSeatLaunchAdditions(paths(), { appendSystemPromptFile: own });
+    expect(plain.ok).toBe(true);
+    if (!plain.ok) return;
+    expect(readFileSync(plain.additions.appendSystemPromptFile!, "utf8")).toBe("Own prompt.\n");
+    expect(plain.additions.promptSources).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(paths().root, "launch-additions.json"), "utf8")).additions).not.toHaveProperty("promptSources");
+  });
+
+  it("a missing guidance file fails by name with nothing written", () => {
+    const { shared } = files();
+    const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, { kind: "pod_guidance", ref: "g/gone.md", file: join(home, "gone.md") }] });
+    expect(prepared).toMatchObject({ ok: false, code: "addition_missing", message: expect.stringContaining("gone.md") });
+    expect(existsSync(join(paths().root, "launch-additions.json"))).toBe(false);
+  });
+
+  it("a restore rebuilds the generated prompt file from its recorded parts, with its mode, and refuses a changed part", () => {
+    const { shared, pod, own } = files();
+    const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, pod], appendSystemPromptFile: own, appendSystemPromptRef: "own.md" });
+    if (!prepared.ok) throw new Error(prepared.message);
+    const prompt = prepared.additions.appendSystemPromptFile!;
+    const written = readFileSync(prompt, "utf8");
+    expect(statSync(prompt).mode & 0o777).toBe(0o600);
+    unlinkSync(prompt);
+    expect(rehydrateSeatSkills(paths()).restored).toEqual([prompt]);
+    expect(readFileSync(prompt, "utf8")).toBe(written);
+    expect(statSync(prompt).mode & 0o777).toBe(0o600);
+    unlinkSync(prompt);
+    writeFileSync(shared.file, "Shared rules, edited.\n");
+    expect(rehydrateSeatSkills(paths())).toMatchObject({ restored: [], missing: [prompt] });
+  });
+
+  it("a clean keeps an edited generated prompt and one whose part has changed", () => {
+    const { shared, pod } = files();
+    const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, pod] });
+    if (!prepared.ok) throw new Error(prepared.message);
+    const prompt = prepared.additions.appendSystemPromptFile!;
+    writeFileSync(pod.file, "Pod rules, edited.\n");
+    expect(cleanSeatSkills(paths())).toMatchObject({ removed: [], kept: [prompt] });
+    writeFileSync(pod.file, "Pod rules.\n");
+    writeFileSync(prompt, "edited\n", { mode: 0o600 });
+    expect(cleanSeatSkills(paths())).toMatchObject({ removed: [], kept: [prompt] });
+    expect(readFileSync(prompt, "utf8")).toBe("edited\n");
+  });
+
+  it("a clean removes an unchanged generated prompt", () => {
+    const { shared, pod } = files();
+    const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, pod] });
+    if (!prepared.ok) throw new Error(prepared.message);
+    const prompt = prepared.additions.appendSystemPromptFile!;
+    expect(cleanSeatSkills(paths())).toMatchObject({ removed: [prompt] });
+    expect(existsSync(prompt)).toBe(false);
+  });
+
+  it("a fork keeps the record of what the source's prompt holds", () => {
+    const { shared, own } = files();
+    const source = paths();
+    expect(prepareSeatLaunchAdditions(source, { guidanceFiles: [shared], appendSystemPromptFile: own }).ok).toBe(true);
+    const target = seatSkillPaths({ rigId: "rig-1", logicalId: "dev.fork", runtime: "claude-code" });
+    expect(carrySeatLaunchAdditions(source, target)).toMatchObject({ status: "carried", kept: true });
+    expect(seatLaunchAdditions(target)?.promptSources).toEqual(seatLaunchAdditions(source)?.promptSources);
+    expect(readFileSync(seatLaunchAdditions(target)!.appendSystemPromptFile!, "utf8")).toBe("Shared rules.\n\nOwn prompt.\n");
   });
 });

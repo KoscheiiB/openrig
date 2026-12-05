@@ -429,7 +429,7 @@ export function transportRoutes(opts?: { bearerToken?: string | null }): Hono {
       const readableBudget = { remainingMs: CAPTURE_READABLE_BUDGET_MS };
       const results = [];
       for (const session of resolved.sessions) {
-        const result = await transport.capture(session.sessionName, { lines: body.lines, inputBox, inputBoxBudget, promptPane,
+        const result = await transport.capture(session.sessionName, { lines: body.lines, inputBox, inputBoxBudget, promptPane, redact: true,
           ...(readable ? { readable, readableBudget } : {}) });
         results.push(result);
       }
@@ -441,7 +441,7 @@ export function transportRoutes(opts?: { bearerToken?: string | null }): Hono {
       return c.json({ error: "Provide session, rig, or pod to capture" }, 400);
     }
 
-    const result = await transport.capture(body.session, { lines: body.lines, inputBox, promptPane, ...(readable ? { readable } : {}) });
+    const result = await transport.capture(body.session, { lines: body.lines, inputBox, promptPane, redact: true, ...(readable ? { readable } : {}) });
     if (!result.ok) {
       const statusMap: Record<string, number> = {
         session_missing: 404,

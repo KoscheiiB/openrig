@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code-adapter.js";
 import { shellQuote } from "../src/adapters/shell-quote.js";
+import { claudeCredentialDenyRules } from "../src/adapters/kernel-authority.js";
 import type { ClaudeManagedLaunch } from "../src/domain/claude-managed-launch.js";
 import { ClaudeResumeAdapter } from "../src/adapters/claude-resume.js";
 import type { TmuxAdapter } from "../src/adapters/tmux.js";
@@ -327,7 +328,7 @@ it.each([false, true])("legacy resume composes member deny rules with managed re
     "node", undefined, undefined, false, true, undefined, undefined, { allow: ["Read(./work/**)"], deny: ["Read(./private/**)"] });
   const result = settings(f.commands[0]!);
   expect(result.permissions.allow).toEqual(expect.arrayContaining(["Read(./work/**)", `Read(/${f.marker})`]));
-  expect(result.permissions.deny).toEqual(["Read(./private/**)"]);
+  expect(result.permissions.deny).toEqual(["Read(./private/**)", ...claudeCredentialDenyRules(["Read(./work/**)"])]);
 });
 
 /** What the launched Claude gets in OPENRIG_COMPACTION_PACKET_ROOT, from the command as the pane shell runs it. */

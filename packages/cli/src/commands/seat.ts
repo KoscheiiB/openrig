@@ -406,7 +406,7 @@ function printHuman(status: SeatStatusResponse): void {
     for (const advisory of a.advisories ?? []) console.log(`  ${advisory}`);
     if (a.overrides.length) console.log(`  This seat's choice is used instead of the ${a.overrides.join(" and the ")}.`);
     for (const note of a.openRigAdds.notes) console.log(`  ${note}`);
-    if (a.openRigAdds.claudeDeny) console.log(`  Claude member rules (planned): ${a.openRigAdds.claudeDeny.length} denies; exact lists are in --json.`);
+    if (a.openRigAdds.claudeDeny) console.log(`  Claude deny rules (planned): ${a.openRigAdds.claudeDeny.length}; exact lists are in --json.`);
     if (a.openRigAdds.claudeAllow.length) console.log("  The exact allowance and ask lists are in --json, under permissions.account.openRigAdds.");
     if (p.claudeAutoMode) printClaudeAutoMode(p.claudeAutoMode);
     console.log(`  Last launch arguments (observed): ${p.lastLaunchArguments?.value ?? "unknown"}${p.lastLaunchArguments?.approvalPolicy ? `; approval=${p.lastLaunchArguments.approvalPolicy}` : ""}`);
@@ -1430,6 +1430,45 @@ Examples:
     });
 
   cmd
+    .command("startup-report")
+    .argument("[seat]", "Canonical session name or logical seat ref; omitted: every Claude seat in an active rig")
+    .option("--json", "JSON output for agents")
+    .description("Show what a Claude seat loads at start: bytes per source, the largest three, and whether it is over its spec limit")
+    .addHelpText("after", `
+Read-only, for Claude Code seats. The guidance files and prompt file OpenRig put in the
+seat's prompt (shared, pod, member, append_system_prompt_file) count the bytes recorded when
+the prompt was built; the rest is measured when you run it: the seat's agent_file, the project
+CLAUDE.md files Claude reads from the seat's folder up to but not including /, the user-level CLAUDE.md, and the
+startup files and text OpenRig sends. Hook output, tool and skill listings, MCP tool
+definitions and the other sources named in the notes aren't measured.
+The daemon records no first-turn token count per seat, so the token figure is an
+estimate (bytes / 4) and says so. startup_context_limit_bytes, in the rig spec or on a
+member, flags a seat whose sources add up to more and names the largest source to trim.
+Examples:
+  rig seat startup-report dev-impl@my-rig
+  rig seat startup-report --json`)
+    .action(async (seat: string | undefined, opts: { json?: boolean }) => {
+      const deps = getDeps();
+      const daemon = await getDaemonStatus(deps.lifecycleDeps);
+      if (!daemonStatusGuard(daemon, { json: opts.json })) return;
+      const client = deps.clientFactory(getDaemonUrl(daemon));
+      const res = await client.get<Record<string, unknown>>(`/api/seat/startup-report${seat ? `/${encodeURIComponent(seat)}` : ""}`);
+      if (opts.json) {
+        console.log(JSON.stringify(res.data, null, 2));
+        if (res.status >= 400) process.exitCode = res.status >= 500 ? 2 : 1;
+        return;
+      }
+      if (res.status >= 400) {
+        printSeatError(res.data as unknown as SeatStatusError, `Seat startup-report failed (HTTP ${res.status})`);
+        process.exitCode = res.status >= 500 ? 2 : 1;
+        return;
+      }
+      const reports = (seat ? [res.data["report"]] : res.data["seats"]) as StartupReportView[];
+      if (reports.length === 0) console.log("No Claude seats in an active rig.");
+      printStartupReports(reports);
+    });
+
+  cmd
     .command("runtime-home")
     .argument("<seat>", "Canonical session name or logical seat ref")
     .option("--json", "JSON output for agents")
@@ -2401,6 +2440,39 @@ Examples:
   rig handover spec-writer@openrig-pm --source rebuild --reason degraded-incumbent
   rig handover spec-writer@openrig-pm --source discovered:01H... --reason mvp-proof --json`)
     .action((seat: string, opts: HandoverActionOpts) => runSeatHandover(seat, opts, getDeps()));
+}
+
+interface StartupReportView {
+  seat: { rigName: string | null; logicalId: string };
+  sources: Array<{ name: string; bytes: number }>;
+  totalBytes: number;
+  estimatedTokens: number;
+  estimate: string;
+  topSources: Array<{ name: string }>;
+  limitBytes: number | null;
+  trim?: { source: string; bytes: number };
+  overLimit: boolean | null;
+  notMeasured?: string;
+  notes: string[];
+}
+
+function printStartupReports(reports: StartupReportView[]): void {
+  for (const report of reports) {
+    const largest = new Set(report.topSources.map((source) => source.name));
+    console.log(`${report.seat.logicalId}@${report.seat.rigName ?? "?"}: ${report.totalBytes} bytes at start, about ${report.estimatedTokens} tokens (${report.estimate})`);
+    console.log("  Sources, largest first (* the largest three):");
+    for (const source of [...report.sources].sort((a, b) => b.bytes - a.bytes)) {
+      console.log(`  ${largest.has(source.name) ? "*" : " "} ${String(source.bytes).padStart(8)}  ${source.name}`);
+    }
+    if (report.limitBytes !== null) {
+      console.log(report.overLimit
+        ? `  OVER the limit of ${report.limitBytes} bytes by ${report.totalBytes - report.limitBytes}; trim ${report.trim?.source} (${report.trim?.bytes} bytes), the largest source`
+        : `  Within the limit of ${report.limitBytes} bytes`);
+    }
+    for (const note of report.notes) console.log(`  Note: ${note}`);
+  }
+  const notMeasured = reports[0]?.notMeasured;
+  if (notMeasured) console.log(`Note: ${notMeasured}`);
 }
 
 function printEffortReport(data: Record<string, unknown>): void {

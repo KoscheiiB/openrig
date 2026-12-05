@@ -260,9 +260,18 @@ function matchesRecordedFile(file: string, entry: { sha256: string; mode?: numbe
     && (entry.mode === undefined || (fs.statSync(file).mode & 0o777) === entry.mode);
 }
 
+/** A seat's generated prompt: its files' text, each trimmed at the end, empty ones left out, joined by a blank line. */
+export function joinPromptParts(parts: Buffer[]): Buffer {
+  const text = parts.map((part) => part.toString("utf8").trimEnd()).filter((part) => part.length > 0).join("\n\n");
+  return Buffer.from(text ? `${text}\n` : "");
+}
+
 /** Whether a recorded copy's source still has the bytes OpenRig wrote from it, so a restore can rebuild that copy. */
-const sourceHasRecordedBytes = (entry: { sha256: string; source: string }): boolean => {
-  try { return sha256(fs.readFileSync(entry.source)) === entry.sha256; } catch { return false; }
+const sourceHasRecordedBytes = (entry: { sha256: string; source: string; parts?: string[] }): boolean => {
+  try {
+    const bytes = entry.parts ? joinPromptParts(entry.parts.map((part) => fs.readFileSync(part))) : fs.readFileSync(entry.source);
+    return sha256(bytes) === entry.sha256;
+  } catch { return false; }
 };
 
 /**
@@ -282,7 +291,7 @@ export function rehydrateSeatSkills(paths: SeatSkillPaths): SeatSkillRehydration
     let bytes: Buffer;
     let mode: number;
     try {
-      bytes = fs.readFileSync(entry.source);
+      bytes = entry.parts ? joinPromptParts(entry.parts.map((part) => fs.readFileSync(part))) : fs.readFileSync(entry.source);
       mode = entry.mode ?? (fs.statSync(entry.source).mode & 0o777);
     } catch { out.missing.push(file); continue; }
     if (sha256(bytes) !== entry.sha256) { out.missing.push(file); continue; }
@@ -465,8 +474,11 @@ export function seatSkillReplay(input: {
   return { skipEntryIds, skipFiles, warnings };
 }
 
+/** One recorded copy. A file built by joining several (a seat's generated prompt) also lists them, in order, as `parts`. */
+interface RecordedFile { sha256: string; source: string; mode?: number; parts?: string[] }
+
 interface ProjectionRecord {
-  files: Record<string, { sha256: string; source: string; mode?: number }>;
+  files: Record<string, RecordedFile>;
   /** What OpenRig last wrote as the seat's generated files (the Codex catalog), so an edit there is told apart. */
   generated?: Record<string, string>;
   /** Skills whose resource says `on_restore: follow_source`, by id (their folder under the skills root): the source
@@ -490,14 +502,15 @@ function writeProjections(root: string, record: ProjectionRecord): void {
 
 /** Record a skill file the Claude adapter wrote (or found already identical) in a seat's storage, so cleanup can tell
  *  it from an edit and a restore can put it back. `skillsRoot` is the binding's `seatSkillsRoot`. */
-export function recordSeatSkillWrite(skillsRoot: string, dest: string, source: string, bytes: string | Buffer): void {
+export function recordSeatSkillWrite(skillsRoot: string, dest: string, source: string, bytes: string | Buffer, parts?: string[]): void {
   // `<root>/plugin/skills` (Claude) or `<root>/skills` (Codex): the record sits at the seat's root.
   const root = seatRootOfSkills(skillsRoot);
   const record = readProjections(nodePath.join(root, "skill-projections.json"));
   // Mock filesystem adapters may not have a physical destination; older records also lack a mode.
   let mode: number | undefined;
   try { mode = fs.statSync(dest).mode & 0o777; } catch {}
-  record.files[nodePath.resolve(dest)] = { sha256: sha256(Buffer.from(bytes)), source: nodePath.resolve(source), ...(mode === undefined ? {} : { mode }) };
+  record.files[nodePath.resolve(dest)] = { sha256: sha256(Buffer.from(bytes)), source: nodePath.resolve(source), ...(mode === undefined ? {} : { mode }),
+    ...(parts ? { parts: parts.map((part) => nodePath.resolve(part)) } : {}) };
   writeProjections(root, record);
 }
 
@@ -946,8 +959,8 @@ export function hasFollowingSeatSkills(paths: SeatSkillPaths): boolean {
 }
 
 /** Every file OpenRig recorded writing into this seat's skills or launch additions: its recorded hash and source. */
-function recordedSeatSkillFiles(paths: Pick<SeatSkillPaths, "root" | "skillsRoot" | "pluginDir" | "manifestPath" | "projectionsPath">): Map<string, { sha256: string; source: string; mode?: number }> {
-  const out = new Map<string, { sha256: string; source: string; mode?: number }>();
+function recordedSeatSkillFiles(paths: Pick<SeatSkillPaths, "root" | "skillsRoot" | "pluginDir" | "manifestPath" | "projectionsPath">): Map<string, RecordedFile> {
+  const out = new Map<string, RecordedFile>();
   const roots = [paths.skillsRoot, ...seatAdditionLocations(paths)].map((dir) => nodePath.resolve(dir) + nodePath.sep);
   const inside = (file: string) => roots.some((root) => file.startsWith(root));
   try {

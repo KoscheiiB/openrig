@@ -65,6 +65,20 @@ describe("Slice-11 outbound message — content hygiene (item 7)", () => {
     expect(containsSecret(redactSecrets("xoxb-1-2-abc"))).toBe(false);
     expect(containsSecret("nothing sensitive here")).toBe(false);
   });
+
+  it("redactSecrets also masks the credential shapes transcripts mask", () => {
+    const text = `key sk-ant-api03-${"a".repeat(40)} and Bearer ${"b".repeat(30)}`;
+    const out = redactSecrets(text);
+    expect(out).toContain("key [redacted-secret] and ");
+    expect(out).not.toContain("[REDACTED]");
+    expect(out).not.toContain("sk-ant");
+    expect(out).not.toContain("b".repeat(30));
+  });
+
+  it("redactSecrets leaves a literal [REDACTED] in the message as it was", () => {
+    expect(redactSecrets("the log said [REDACTED] here")).toBe("the log said [REDACTED] here");
+    expect(redactSecrets(`[REDACTED] then sk-ant-api03-${"a".repeat(40)}`)).toBe("[REDACTED] then [redacted-secret]");
+  });
 });
 
 describe("#47 evidence link boundaries", () => {

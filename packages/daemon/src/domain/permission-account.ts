@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import { NativePermissionStore, noAutoModeFallback, type StoredNativePermissionSelection } from "./native-permission-store.js";
 import { claudePostureFlag, codexPostureArg, planModelAliasNotice, yoloEnabled } from "../adapters/yolo-mode.js";
 import { codexMemberLaunch } from "./codex-member-permissions.js";
-import { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK, RECEIVING_AGENT_NO_ASK } from "../adapters/kernel-authority.js";
+import { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK, RECEIVING_AGENT_NO_ASK, claudeCredentialDenyRules } from "../adapters/kernel-authority.js";
 import { RigRepository } from "./rig-repository.js";
 import { readReceivingAgentSetting } from "./queue-owner.js";
 import type { NodeBinding } from "./runtime-adapter.js";
@@ -126,9 +126,12 @@ export function planPermissionAccount(db: Database.Database, nodeId: string, sea
       }
     }
   }
+  if (runtime === "claude-code" && (planned.claudePermissions !== undefined || openRigAdds.claudeAllow.length > 0)) {
+    openRigAdds.claudeDeny = [...(planned.claudePermissions?.deny ?? []), ...claudeCredentialDenyRules(planned.claudePermissions?.allow)];
+    openRigAdds.notes.push("Rules deny the user-level Claude settings and credential files, by file tool and by any shell command that names them. At launch they also name this seat's own config folder and token files by full path. A seat opts out of a default rule by listing the identical rule in its claude_permissions allow.");
+  }
   if (planned.claudePermissions !== undefined) {
     openRigAdds.claudeAllow.push(...planned.claudePermissions.allow);
-    openRigAdds.claudeDeny = [...planned.claudePermissions.deny];
     if (planned.claudePermissions.ask) {
       openRigAdds.claudeAsk.push(...planned.claudePermissions.ask);
       openRigAdds.notes.push("This seat's ask rules go in Claude's native permissions.ask, which Claude checks after deny and before allow. Whether Claude prompts for them in this seat's mode is Claude's behaviour and isn't verified here. An older OpenRig refuses to launch a seat whose rules include ask.");

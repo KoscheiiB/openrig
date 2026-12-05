@@ -6,6 +6,7 @@
 // https://docs.slack.dev/reference/block-kit/blocks/ (50 blocks)
 import { createHash } from "node:crypto";
 import { MAX_OPTION_LABEL, type HumanQuestion } from "../../human-questions.js";
+import { redactTranscriptContent } from "../../transcript-redaction.js";
 
 export const SLACK_TEXT_CAP = 3900; // Our conservative complete-fallback budget, not Slack’s hard limit.
 export const SLACK_SECTION_CAP = 3000;
@@ -223,7 +224,7 @@ export function redactSecrets(text: string): string {
   for (const p of SECRET_PATTERNS) {
     out = out.replace(p, REDACTED_SECRET);
   }
-  return out;
+  return redactTranscriptContent(out, REDACTED_SECRET);
 }
 
 /** S10 fix-r1 (R2 B1) — STRUCTURAL neutralization of queue-controlled content. Slack's

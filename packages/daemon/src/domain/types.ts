@@ -1003,6 +1003,8 @@ export interface NodeInventoryEntry {
   codexConfigProfile?: string | null;
   /** Optional argv prefix wrapping local built-in Pi, Codex and Claude Code launches; absent = none. */
   launchWrapper?: string[];
+  /** The guidance files (as the spec wrote them, in launch order) this Claude seat's prompt was built from; absent when none. */
+  guidanceFiles?: string[];
   /** OPR.0.4.8.3 Seam B: attached permission_policy REF, or null when none is attached. */
   permissionPolicy?: string | null;
   resolvedSpecName: string | null;
@@ -1517,6 +1519,10 @@ export interface RigSpecPodMember {
    *  as paths beside the spec. Copied into the seat's own storage at launch. */
   agentFile?: string;
   appendSystemPromptFile?: string;
+  /** Claude members only: this seat's own guidance file beside the spec; replaces the pod's `guidance_file`. */
+  guidanceFile?: string;
+  /** Claude members only: the most bytes this seat's startup sources should add up to; replaces the rig's `startup_context_limit_bytes`. */
+  startupContextLimitBytes?: number;
   pluginDirs?: string[];
   /** #2044 — Claude members only: `plugin:<name>@<marketplace>` entries, passed as one `--channels` on every launch. */
   pluginChannels?: string[];
@@ -1569,6 +1575,9 @@ export interface RigSpecPod {
   summary?: string;
   continuityPolicy?: ContinuityPolicySpec;
   startup?: StartupBlock;
+  /** Guidance file beside the spec appended to the system prompt of every Claude seat in this pod, after the rig's
+   *  `shared_guidance_file`; a member's own `guidance_file` replaces it. */
+  guidanceFile?: string;
   /** #2829 slice 1 — pod-level default for member `cold_start`; a member's own flag wins. */
   coldStart?: boolean;
   members: RigSpecPodMember[];
@@ -1621,6 +1630,11 @@ export interface RigSpec {
   name: string;
   summary?: string;
   cultureFile?: string;
+  /** Guidance file beside the spec appended first to the system prompt of every Claude seat in the rig, ahead of its
+   *  pod's or member's `guidance_file`. */
+  sharedGuidanceFile?: string;
+  /** The most bytes a Claude seat's startup sources should add up to; `rig seat startup-report` flags a seat over it. */
+  startupContextLimitBytes?: number;
   /** OPR.0.4.8.3 Seam B: optional rig-level permission_policy REF (builtin:<name> or a
    *  spec-relative custom path). Absent = the floor. A per-member ref overrides this. */
   permissionPolicy?: string;

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import nodePath from "node:path";
-import { SEAT_SKILL_PLUGIN_NAME, ensureSeatSkillPlugin, insideSeatStorage, insideSeatStorageFolder, recordSeatSkillWrite, seatSkillName, seatSkillPaths, writeInsideSeatStorage, type SeatSkillPaths } from "./seat-skill-storage.js";
+import { SEAT_SKILL_PLUGIN_NAME, ensureSeatSkillPlugin, insideSeatStorage, insideSeatStorageFolder, joinPromptParts, recordSeatSkillWrite, seatSkillName, seatSkillPaths, writeInsideSeatStorage, type SeatSkillPaths } from "./seat-skill-storage.js";
 import { claudePathBounds } from "./native-process-lineage.js";
 import { seatAdditionPluginFolder } from "./rigspec-schema.js";
 import { isClaudePluginChannel } from "./claude-plugin-channels.js";
@@ -13,11 +13,30 @@ import { isClaudePluginChannel } from "./claude-plugin-channels.js";
 // what was asked for, each copy's source and bytes, and the prompt each conversation started with.
 // #2044 — and its plugin channels: names, not files, so nothing is copied; the record holds them and each launch passes
 // them as one `--channels` followed by the entries.
+// Guidance files (rig `shared_guidance_file`, pod or member `guidance_file`) join the same prompt file: Claude takes one
+// `--append-system-prompt-file`, so a seat that has any gets one generated file holding them in launch order (shared,
+// then pod or member) followed by its own `append_system_prompt_file`. A seat with none gets the plain copy it always had.
+
+const PROMPT_SOURCE_KINDS = ["shared_guidance", "pod_guidance", "member_guidance", "append_system_prompt_file"] as const;
+export type PromptSourceKind = typeof PROMPT_SOURCE_KINDS[number];
+
+/** One file in a seat's appended prompt: where it came from, the path as the spec wrote it, and its size in bytes. */
+export interface PromptSource {
+  kind: PromptSourceKind;
+  file: string;
+  bytes: number;
+}
 
 /** What a seat asked for: source files, resolved to absolute paths by whoever reads the spec. */
 export interface SeatLaunchAdditionsInput {
   agentFile?: string;
   appendSystemPromptFile?: string;
+  /** The path as the spec wrote it, for the record of what the prompt holds. */
+  appendSystemPromptRef?: string;
+  /** In launch order; `ref` is the path as the spec wrote it, `file` its absolute path. */
+  guidanceFiles?: Array<{ kind: Exclude<PromptSourceKind, "append_system_prompt_file">; ref: string; file: string }>;
+  /** A fork's carry of the source seat's record, kept as it was; ignored when `guidanceFiles` is given. */
+  promptSources?: PromptSource[];
   pluginDirs?: string[];
   /** `plugin:<name>@<marketplace>` entries. */
   pluginChannels?: string[];
@@ -28,6 +47,8 @@ export interface SeatLaunchAdditions {
   /** `openrig:<name>`, the agent copied into the seat's generated plugin. */
   agent?: string;
   appendSystemPromptFile?: string;
+  /** What the prompt file holds, in order; absent unless the seat has guidance files. */
+  promptSources?: PromptSource[];
   pluginDirs: string[];
   /** Absent in a record written before #2044, and when the seat asked for none. */
   pluginChannels?: string[];
@@ -62,6 +83,10 @@ function readManifest(paths: SeatSkillPaths): Manifest | undefined {
   const shaped = isRecord(parsed) && isRecord(additions) && Array.isArray(additions["pluginDirs"])
     && additions["pluginDirs"].every((dir) => typeof dir === "string")
     && optionalString(additions["agent"]) && optionalString(additions["appendSystemPromptFile"])
+    && (additions["promptSources"] === undefined
+      || (Array.isArray(additions["promptSources"]) && additions["promptSources"].every((entry) => isRecord(entry)
+        && typeof entry["kind"] === "string" && (PROMPT_SOURCE_KINDS as readonly string[]).includes(entry["kind"])
+        && typeof entry["file"] === "string" && typeof entry["bytes"] === "number")))
     && (additions["pluginChannels"] === undefined
       || (Array.isArray(additions["pluginChannels"]) && additions["pluginChannels"].every((entry) => typeof entry === "string")))
     && (parsed["conversations"] === undefined || isRecord(parsed["conversations"]));
@@ -113,7 +138,8 @@ function agentName(file: string): string {
 export function prepareSeatLaunchAdditions(paths: SeatSkillPaths, input: SeatLaunchAdditionsInput): SeatLaunchAdditionsPrepared {
   const pluginSources = input.pluginDirs ?? [];
   const channels = input.pluginChannels ?? [];
-  if (!input.agentFile && !input.appendSystemPromptFile && pluginSources.length === 0 && channels.length === 0) {
+  const guidance = input.guidanceFiles ?? [];
+  if (!input.agentFile && !input.appendSystemPromptFile && guidance.length === 0 && pluginSources.length === 0 && channels.length === 0) {
     const file = manifestPath(paths);
     try {
       if (insideSeatStorage(paths.root, file) && fs.existsSync(file)) fs.unlinkSync(file);
@@ -123,6 +149,7 @@ export function prepareSeatLaunchAdditions(paths: SeatSkillPaths, input: SeatLau
     return { ok: true, additions: { pluginDirs: [] } };
   }
   for (const [what, source, kind] of [
+    ...guidance.map((entry) => [`the ${entry.kind.replace(/_/g, " ")} file`, entry.file, "file"] as const),
     ["the appended system prompt file", input.appendSystemPromptFile, "file"],
     ["the agent file", input.agentFile, "file"],
     ...pluginSources.map((dir) => ["a plugin folder", dir, "folder"] as const),
@@ -166,7 +193,7 @@ export function prepareSeatLaunchAdditions(paths: SeatSkillPaths, input: SeatLau
   }
 
   const additions: SeatLaunchAdditions = { pluginDirs: [], ...(channels.length > 0 ? { pluginChannels: [...channels] } : {}) };
-  if (input.appendSystemPromptFile) {
+  if (input.appendSystemPromptFile || guidance.length > 0) {
     additions.appendSystemPromptFile = nodePath.join(additionsRoot(paths), "system-prompt.md");
     // The launch-time check, before any write: identity proof must be able to read this path back from `ps`.
     if (!claudePathBounds(additions.appendSystemPromptFile)) {
@@ -186,8 +213,19 @@ export function prepareSeatLaunchAdditions(paths: SeatSkillPaths, input: SeatLau
   const notes: string[] = [];
   const written: string[] = [];
   try {
-    const copies: Array<{ source: string; dest: string }> = [];
-    if (input.appendSystemPromptFile && additions.appendSystemPromptFile) copies.push({ source: input.appendSystemPromptFile, dest: additions.appendSystemPromptFile });
+    const copies: Array<{ source: string; dest: string; generated?: { bytes: Buffer; parts: string[] } }> = [];
+    if (guidance.length > 0 && additions.appendSystemPromptFile) {
+      const parts = [
+        ...guidance.map((entry) => ({ kind: entry.kind, file: entry.ref, bytes: fs.readFileSync(entry.file) })),
+        ...(input.appendSystemPromptFile ? [{ kind: "append_system_prompt_file" as const, file: input.appendSystemPromptRef ?? input.appendSystemPromptFile, bytes: fs.readFileSync(input.appendSystemPromptFile) }] : []),
+      ];
+      additions.promptSources = parts.map(({ kind, file, bytes }) => ({ kind, file, bytes: bytes.length }));
+      const files = [...guidance.map((entry) => entry.file), ...(input.appendSystemPromptFile ? [input.appendSystemPromptFile] : [])];
+      copies.push({ source: files[0]!, dest: additions.appendSystemPromptFile, generated: { bytes: joinPromptParts(parts.map((part) => part.bytes)), parts: files } });
+    } else if (input.appendSystemPromptFile && additions.appendSystemPromptFile) {
+      copies.push({ source: input.appendSystemPromptFile, dest: additions.appendSystemPromptFile });
+      if (input.promptSources) additions.promptSources = input.promptSources;
+    }
     if (input.agentFile && agent && agentDest) {
       // The agent is registered as `openrig:<name>` only through the seat's generated plugin. Without that namespace
       // (a linked manifest, or one an operator renamed) the agent isn't delivered; the operator's file is kept.
@@ -206,10 +244,10 @@ export function prepareSeatLaunchAdditions(paths: SeatSkillPaths, input: SeatLau
     const unbounded = copies.find((copy) => !insideSeatStorage(paths.root, copy.dest));
     if (unbounded) throw new Error(`${unbounded.dest} is not inside this seat's storage (a link on the way)`);
     const previous = readManifest(paths);
-    for (const { source, dest } of copies) {
-      const bytes = fs.readFileSync(source);
-      writeInsideSeatStorage(paths.root, dest, bytes, fs.statSync(source).mode & 0o777);
-      recordSeatSkillWrite(paths.skillsRoot, dest, source, bytes);
+    for (const { source, dest, generated } of copies) {
+      const bytes = generated?.bytes ?? fs.readFileSync(source);
+      writeInsideSeatStorage(paths.root, dest, bytes, generated ? 0o600 : fs.statSync(source).mode & 0o777);
+      recordSeatSkillWrite(paths.skillsRoot, dest, source, bytes, generated?.parts);
       written.push(dest);
     }
     writeManifest(paths, { additions, ...(previous?.conversations ? { conversations: previous.conversations } : {}) });
@@ -231,6 +269,11 @@ function seatPluginNamespaceRefusal(paths: SeatSkillPaths): string | undefined {
   let name: unknown;
   try { name = (JSON.parse(fs.readFileSync(paths.pluginManifestPath, "utf8")) as { name?: unknown }).name; } catch { /* unreadable */ }
   return name === SEAT_SKILL_PLUGIN_NAME ? undefined : `${paths.pluginManifestPath} names the plugin ${JSON.stringify(name ?? null)}`;
+}
+
+/** The guidance files (as the spec wrote them, in launch order) a seat's prompt was built from; empty when it has none. */
+export function seatGuidanceFiles(paths: SeatSkillPaths): string[] {
+  return (readManifest(paths)?.additions.promptSources ?? []).filter((source) => source.kind !== "append_system_prompt_file").map((source) => source.file);
 }
 
 /** The additions a seat's launch passes, read from its storage; undefined when it has none. */
@@ -307,7 +350,12 @@ function seatLaunchAdditionsAt(paths: SeatSkillPaths): { additions?: SeatLaunchA
   // A limitation, named: `ps` keeps no argument boundaries. A path with ordinary spaces reads back (claudePathBounds);
   // one holding a token that opens with `--` or `{` can't, so it's left off the launch rather than passed ambiguously.
   if (prompt && !claudePathBounds(prompt)) refused.push(`${prompt} ${UNBOUNDED_PATH}`);
-  else if (prompt) { if (present(prompt, "file")) additions.appendSystemPromptFile = prompt; else missing.push(prompt); }
+  else if (prompt) {
+    if (present(prompt, "file")) {
+      additions.appendSystemPromptFile = prompt;
+      if (manifest.additions.promptSources) additions.promptSources = manifest.additions.promptSources;
+    } else missing.push(prompt);
+  }
   if (manifest.additions.agent) {
     const agentCopy = nodePath.join(paths.pluginDir, "agents", `${manifest.additions.agent.slice(manifest.additions.agent.indexOf(":") + 1)}.md`);
     // Registered as `openrig:<name>` only through the seat's generated plugin; without that namespace it isn't passed.
@@ -435,6 +483,7 @@ export function carrySeatLaunchAdditions(source: SeatSkillPaths, target: SeatSki
   const prepared = prepareSeatLaunchAdditions(target, {
     ...(additions.agent ? { agentFile: nodePath.join(source.pluginDir, "agents", `${additions.agent.slice(additions.agent.indexOf(":") + 1)}.md`) } : {}),
     ...(additions.appendSystemPromptFile ? { appendSystemPromptFile: additions.appendSystemPromptFile } : {}),
+    ...(additions.promptSources ? { promptSources: additions.promptSources } : {}),
     pluginDirs: additions.pluginDirs,
     ...(additions.pluginChannels ? { pluginChannels: additions.pluginChannels } : {}),
   });

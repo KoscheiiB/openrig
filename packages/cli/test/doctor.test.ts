@@ -960,6 +960,36 @@ describe("doctor --spec topology HTTP deadlines", () => {
   });
 });
 
+describe("#26 startup context", () => {
+  const seat = (logicalId: string, extra: Record<string, unknown> = {}) => ({
+    seat: { logicalId, rigName: "homes" }, totalBytes: 1685, estimatedTokens: 422, limitBytes: null, overLimit: null,
+    topSources: [{ name: "project_claude_md: CLAUDE.md", bytes: 900 }, { name: "own.md", bytes: 300 }, { name: "pod.md", bytes: 200 }], ...extra });
+  const startupCheck = async (answer: (url: string) => Response) =>
+    (await Promise.all(runDoctorChecks(makeDeps({ fetch: async (url: string) => answer(url) })).asyncChecks)).find((c) => c.name === "startup_context");
+  const reports = (seats: unknown[]) => (url: string) => url.endsWith("/api/seat/startup-report")
+    ? ({ ok: true, json: async () => ({ seats }) } as Response) : ({ ok: false } as Response);
+
+  it("lists each Claude seat's estimate and its largest three sources", async () => {
+    const check = await startupCheck(reports([seat("dev.impl"), seat("dev.qa")]));
+    expect(check?.status).toBe("pass");
+    expect(check?.message).toContain("dev.impl@homes: about 422 tokens (1685 bytes); largest: project_claude_md: CLAUDE.md 900, own.md 300, pod.md 200");
+    expect(check?.message).toContain("dev.qa@homes");
+  });
+
+  it("warns for a seat over its limit, naming the source to trim", async () => {
+    const check = await startupCheck(reports([seat("dev.impl", { limitBytes: 1000, overLimit: true, trim: { source: "project_claude_md: CLAUDE.md" } }), seat("dev.qa")]));
+    expect(check?.status).toBe("warn");
+    expect(check?.message).toContain("1 of 2 Claude seat(s) over their start-up limit");
+    expect(check?.message).toContain("OVER its limit of 1000 bytes, trim project_claude_md: CLAUDE.md");
+    expect(check?.fix).toContain("startup_context_limit_bytes");
+  });
+
+  it("skips when there are no Claude seats, and when the daemon doesn't answer", async () => {
+    expect(await startupCheck(reports([]))).toMatchObject({ status: "skipped", message: "No Claude seats in an active rig." });
+    expect(await startupCheck(() => ({ ok: false } as Response))).toMatchObject({ status: "skipped", message: expect.stringContaining("older than this check") });
+  });
+});
+
 describe("#161 tmux control mode", () => {
   const daemonSays = (body: unknown, env: NodeJS.ProcessEnv = {}) => makeDeps({
     env,

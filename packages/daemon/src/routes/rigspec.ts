@@ -56,7 +56,9 @@ export function handleExportYaml(c: Context): Response {
       : LegacyRigSpecCodec.serialize(spec as import("../domain/types.js").LegacyRigSpec);
     // Seats whose settings this export doesn't carry are named at the top of the file.
     const notCarried = exporter.launchAdditionsNotCarried(rigId)
-      .map((seat) => `# Not carried: ${seat}'s launch additions (agent_file, append_system_prompt_file, plugin_dirs); add them back by hand.\n`);
+      .map((seat) => `# Not carried: ${seat}'s launch additions (agent_file, append_system_prompt_file, guidance files, plugin_dirs); add them back by hand.\n`);
+    const limited = exporter.startupContextLimitNotCarried(rigId);
+    if (limited.length > 0) notCarried.push(`# Not carried: startup_context_limit_bytes, set for ${limited.join(", ")}; add it back by hand.\n`);
     notCarried.push(...exporter.claudeMcpNotCarried(rigId)
       .map((seat) => `# Not carried: ${seat}'s claude_mcp: none; add it again if this exported copy is switched back to Claude.\n`));
     notCarried.push(...exporter.claudeAutoModeNotCarried(rigId)
