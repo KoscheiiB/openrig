@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import nodePath from "node:path";
-import { SEAT_SKILL_PLUGIN_NAME, ensureSeatSkillPlugin, insideSeatStorage, insideSeatStorageFolder, recordSeatSkillWrite, seatSkillName, seatSkillPaths, writeInsideSeatStorage, type SeatSkillPaths } from "./seat-skill-storage.js";
+import { SEAT_SKILL_PLUGIN_NAME, ensureSeatSkillPlugin, insideSeatStorage, insideSeatStorageFolder, joinPromptParts, recordSeatSkillWrite, seatSkillName, seatSkillPaths, writeInsideSeatStorage, type SeatSkillPaths } from "./seat-skill-storage.js";
 import { claudePathBounds } from "./native-process-lineage.js";
 import { seatAdditionPluginFolder } from "./rigspec-schema.js";
 import { isClaudePluginChannel } from "./claude-plugin-channels.js";
@@ -17,7 +17,8 @@ import { isClaudePluginChannel } from "./claude-plugin-channels.js";
 // `--append-system-prompt-file`, so a seat that has any gets one generated file holding them in launch order (shared,
 // then pod or member) followed by its own `append_system_prompt_file`. A seat with none gets the plain copy it always had.
 
-export type PromptSourceKind = "shared_guidance" | "pod_guidance" | "member_guidance" | "append_system_prompt_file";
+const PROMPT_SOURCE_KINDS = ["shared_guidance", "pod_guidance", "member_guidance", "append_system_prompt_file"] as const;
+export type PromptSourceKind = typeof PROMPT_SOURCE_KINDS[number];
 
 /** One file in a seat's appended prompt: where it came from, the path as the spec wrote it, and its size in bytes. */
 export interface PromptSource {
@@ -25,8 +26,6 @@ export interface PromptSource {
   file: string;
   bytes: number;
 }
-
-const PROMPT_SOURCE_KINDS: readonly string[] = ["shared_guidance", "pod_guidance", "member_guidance", "append_system_prompt_file"];
 
 /** What a seat asked for: source files, resolved to absolute paths by whoever reads the spec. */
 export interface SeatLaunchAdditionsInput {
@@ -86,7 +85,7 @@ function readManifest(paths: SeatSkillPaths): Manifest | undefined {
     && optionalString(additions["agent"]) && optionalString(additions["appendSystemPromptFile"])
     && (additions["promptSources"] === undefined
       || (Array.isArray(additions["promptSources"]) && additions["promptSources"].every((entry) => isRecord(entry)
-        && typeof entry["kind"] === "string" && PROMPT_SOURCE_KINDS.includes(entry["kind"])
+        && typeof entry["kind"] === "string" && (PROMPT_SOURCE_KINDS as readonly string[]).includes(entry["kind"])
         && typeof entry["file"] === "string" && typeof entry["bytes"] === "number")))
     && (additions["pluginChannels"] === undefined
       || (Array.isArray(additions["pluginChannels"]) && additions["pluginChannels"].every((entry) => typeof entry === "string")))
@@ -150,7 +149,7 @@ export function prepareSeatLaunchAdditions(paths: SeatSkillPaths, input: SeatLau
     return { ok: true, additions: { pluginDirs: [] } };
   }
   for (const [what, source, kind] of [
-    ...guidance.map((entry) => [`the ${entry.kind.replace("_", " ")} file`, entry.file, "file"] as const),
+    ...guidance.map((entry) => [`the ${entry.kind.replace(/_/g, " ")} file`, entry.file, "file"] as const),
     ["the appended system prompt file", input.appendSystemPromptFile, "file"],
     ["the agent file", input.agentFile, "file"],
     ...pluginSources.map((dir) => ["a plugin folder", dir, "folder"] as const),
@@ -214,15 +213,15 @@ export function prepareSeatLaunchAdditions(paths: SeatSkillPaths, input: SeatLau
   const notes: string[] = [];
   const written: string[] = [];
   try {
-    const copies: Array<{ source: string; dest: string; bytes?: Buffer }> = [];
+    const copies: Array<{ source: string; dest: string; generated?: { bytes: Buffer; parts: string[] } }> = [];
     if (guidance.length > 0 && additions.appendSystemPromptFile) {
       const parts = [
         ...guidance.map((entry) => ({ kind: entry.kind, file: entry.ref, bytes: fs.readFileSync(entry.file) })),
         ...(input.appendSystemPromptFile ? [{ kind: "append_system_prompt_file" as const, file: input.appendSystemPromptRef ?? input.appendSystemPromptFile, bytes: fs.readFileSync(input.appendSystemPromptFile) }] : []),
       ];
-      const text = parts.map((part) => part.bytes.toString("utf8").trimEnd()).filter((part) => part.length > 0).join("\n\n");
       additions.promptSources = parts.map(({ kind, file, bytes }) => ({ kind, file, bytes: bytes.length }));
-      copies.push({ source: guidance[0]!.file, dest: additions.appendSystemPromptFile, bytes: Buffer.from(text ? `${text}\n` : "") });
+      const files = [...guidance.map((entry) => entry.file), ...(input.appendSystemPromptFile ? [input.appendSystemPromptFile] : [])];
+      copies.push({ source: files[0]!, dest: additions.appendSystemPromptFile, generated: { bytes: joinPromptParts(parts.map((part) => part.bytes)), parts: files } });
     } else if (input.appendSystemPromptFile && additions.appendSystemPromptFile) {
       copies.push({ source: input.appendSystemPromptFile, dest: additions.appendSystemPromptFile });
       if (input.promptSources) additions.promptSources = input.promptSources;
@@ -245,10 +244,10 @@ export function prepareSeatLaunchAdditions(paths: SeatSkillPaths, input: SeatLau
     const unbounded = copies.find((copy) => !insideSeatStorage(paths.root, copy.dest));
     if (unbounded) throw new Error(`${unbounded.dest} is not inside this seat's storage (a link on the way)`);
     const previous = readManifest(paths);
-    for (const { source, dest, bytes: generated } of copies) {
-      const bytes = generated ?? fs.readFileSync(source);
-      writeInsideSeatStorage(paths.root, dest, bytes, fs.statSync(source).mode & 0o777);
-      recordSeatSkillWrite(paths.skillsRoot, dest, source, bytes);
+    for (const { source, dest, generated } of copies) {
+      const bytes = generated?.bytes ?? fs.readFileSync(source);
+      writeInsideSeatStorage(paths.root, dest, bytes, generated ? 0o600 : fs.statSync(source).mode & 0o777);
+      recordSeatSkillWrite(paths.skillsRoot, dest, source, bytes, generated?.parts);
       written.push(dest);
     }
     writeManifest(paths, { additions, ...(previous?.conversations ? { conversations: previous.conversations } : {}) });

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanSeatSkills, hasSeatSkillRecords, rehydrateSeatSkills, seatSkillPaths, type SeatSkillPaths } from "../src/domain/seat-skill-storage.js";
@@ -623,6 +623,22 @@ describe("guidance files in a seat's prompt (#62)", () => {
     const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, { kind: "pod_guidance", ref: "g/gone.md", file: join(home, "gone.md") }] });
     expect(prepared).toMatchObject({ ok: false, code: "addition_missing", message: expect.stringContaining("gone.md") });
     expect(existsSync(join(paths().root, "launch-additions.json"))).toBe(false);
+  });
+
+  it("a restore rebuilds the generated prompt file from its recorded parts, with its mode, and refuses a changed part", () => {
+    const { shared, pod, own } = files();
+    const prepared = prepareSeatLaunchAdditions(paths(), { guidanceFiles: [shared, pod], appendSystemPromptFile: own, appendSystemPromptRef: "own.md" });
+    if (!prepared.ok) throw new Error(prepared.message);
+    const prompt = prepared.additions.appendSystemPromptFile!;
+    const written = readFileSync(prompt, "utf8");
+    expect(statSync(prompt).mode & 0o777).toBe(0o600);
+    unlinkSync(prompt);
+    expect(rehydrateSeatSkills(paths()).restored).toEqual([prompt]);
+    expect(readFileSync(prompt, "utf8")).toBe(written);
+    expect(statSync(prompt).mode & 0o777).toBe(0o600);
+    unlinkSync(prompt);
+    writeFileSync(shared.file, "Shared rules, edited.\n");
+    expect(rehydrateSeatSkills(paths())).toMatchObject({ restored: [], missing: [prompt] });
   });
 
   it("a fork keeps the record of what the source's prompt holds", () => {
