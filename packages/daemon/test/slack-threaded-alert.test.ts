@@ -18,6 +18,8 @@ import { buildSlackGatewayWire } from "../src/domain/gateway/slack/slack-subsyst
 import { OUTBOUND_OP, toPayload } from "../src/domain/gateway/slack/outbound-driver.js";
 import { resolveSlackHandle } from "../src/domain/gateway/human-registry.js";
 import { HumanQuietStore } from "../src/domain/gateway/human-quiet-windows.js";
+import { WatchdogJobsRepository } from "../src/domain/watchdog-jobs-repository.js";
+import { QUIET_RELEASE_POLICY, runQuietRelease } from "../src/domain/policies/quiet-release.js";
 
 const HUMAN = "person";
 const ADDRESS = `${HUMAN}@external`;
@@ -137,6 +139,41 @@ describe("a threaded update marked --alert mentions the person", () => {
     await vi.waitFor(() => expect(notes(topLevel).some((n) => n.startsWith("delivery-decision: quiet-hold "))).toBe(true));
     expect(posts).toHaveLength(1);
     expect(posted(alerted)).toBe(false);
+  });
+
+  it("a held threaded alert posts in its thread, unmentioned, once quiet hours end", async () => {
+    const root = await answeredRoot();
+    quiet.setUntil(HUMAN, { until: new Date(clock + 120 * MIN), timezone: "UTC", setBy: "t", now: new Date(clock) });
+    const alerted = await update(root, { humanAlert: true });
+    await send(alerted);
+    await vi.waitFor(() => expect(notes(alerted).some((n) => n.startsWith("delivery-decision: quiet-hold "))).toBe(true));
+    expect(posts).toHaveLength(1);
+    quiet.end(HUMAN, { endedBy: "t", now: new Date(clock) });
+    clock += 121 * MIN;
+    const jobs = new WatchdogJobsRepository(db);
+    const [job] = jobs.listActive().filter((j) => j.policy === QUIET_RELEASE_POLICY);
+    await runQuietRelease({ queueRepo: repo, jobsRepo: jobs, home, jobId: job!.jobId, now: new Date(clock),
+      registry: { loadHumanRegistry: () => registry as never },
+      dispatch: (op, ref, payload, opts) => wire.dispatcher.dispatch(op, ref, payload, opts as never) });
+    await vi.waitFor(() => expect(posted(alerted)).toBe(true));
+    expect(posts[1]).toMatchObject({ thread_ts: "1724.101" });
+    expect(mentioned(posts[1])).toBe(false);
+  });
+
+  it("an alert whose thread can't be used posts at the top level and mentions no one", async () => {
+    const plainRow = await repo.create({ sourceSession: "asker@r", destinationSession: ADDRESS, body: "Earlier", summary: "Earlier", humanIntent: "update", nudge: false } as never) as QueueItem;
+    const noThread = await update(plainRow, { humanAlert: true });
+    await post(noThread);
+    expect(posts[0]!.thread_ts).toBeUndefined();
+    expect(mentioned(posts[0])).toBe(false);
+    expect(repo.getById(noThread.qitemId)?.replyToFallback).toMatch(/^root-missing/);
+
+    const root = await answeredRoot();
+    const stranger = await update(root, { humanAlert: true, sourceSession: "other@r" });
+    await post(stranger);
+    expect(posts.at(-1)!.thread_ts).toBeUndefined();
+    expect(mentioned(posts.at(-1))).toBe(false);
+    expect(repo.getById(stranger.qitemId)?.replyToFallback).toMatch(/^root-other-seat/);
   });
 
   it("an urgent threaded alert still posts inside quiet hours, and mentions", async () => {

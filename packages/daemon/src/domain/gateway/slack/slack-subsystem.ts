@@ -448,9 +448,12 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   // `pastUnreadableQuiet`, a routine ask that would post is decided from the person's other settings, with no mention
   // (quiet hours would have muted one), and `quietUnreadable` says why, for the post to say so. Quiet hours never change
   // an escalation, or an ask that posts nothing. Without it (a relay, which can't show that line) the read throws.
-  // A decision or alert can mention the person; an update can only when it is marked alert-worthy in an earlier item's thread.
+  // A decision or alert can mention the person; an update can only when it is marked alert-worthy and posts in the thread it
+  // names. One that falls back to a new top-level message is an ordinary update. The recorded thread choice decides once it
+  // exists; before that it is derived the way the post will derive it.
   const alertCapable = (p: OutboundPostPayload): boolean =>
-    p.humanIntent !== "update" || (p.replyTo != null && (p.tags ?? []).includes(HUMAN_ALERT_TAG));
+    p.humanIntent !== "update" || (p.replyTo != null && (p.tags ?? []).includes(HUMAN_ALERT_TAG)
+      && (opts.queueRepo.replyToChoiceFor(p.qitemId) ?? deriveReplyToChoice(p, personRootChannel(p) ?? channelFor(p))).kind === "thread");
   const decideForPayload = (p: OutboundPostPayload, { pastUnreadableQuiet }: { pastUnreadableQuiet: boolean }):
     (DeliveryDecision & { quietUnreadable?: string }) | null => {
     const local = (p.destinationSession ?? "").split("@")[0] ?? "";
