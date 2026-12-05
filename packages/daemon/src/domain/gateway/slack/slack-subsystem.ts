@@ -21,7 +21,7 @@ import { buildInProcessWire, type GatewayWire, type SubsystemDeliverFn } from ".
 import { DispatchBuffer } from "../dispatch-buffer.js";
 import { downloadPrivateFile, isSlackHost, lookupBotApp, postChatMessage } from "./slack-api.js";
 import { botInboxProblems } from "./bot-inbox.js";
-import { effectiveInboundDestination, inboundDestinationNote, loadConfig } from "./config.js";
+import { effectiveInboundDestination, inboundDestinationNote, loadConfig, statusCardsOn } from "./config.js";
 import { resolveDefaultReceiver } from "../../default-receiver.js";
 import { resolveSecret } from "./secrets.js";
 import { SeenStore, DeadLetterStore, InboundReceiptStore, slackMicros } from "./state-store.js";
@@ -1181,7 +1181,10 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
       const own = threadMap.resolveOpenForConversation(p.destinationSession ?? "", p.sourceSession ?? "", p.qitemId);
       const key = p.notificationKey ?? p.qitemId;
       const unsupported = relay ? "relay-connector" : own && !rootInChannel(own, channelFor(p)) ? "thread-in-another-channel" : null;
-      if (unsupported) noteReminderSkipped(opts.queueRepo, { qitemId: p.qitemId, notificationKey: key, ordinal: p.humanReminder.ordinal, reason: unsupported });
+      if (unsupported) {
+        try { noteReminderSkipped(opts.queueRepo, { qitemId: p.qitemId, notificationKey: key, ordinal: p.humanReminder.ordinal, reason: unsupported }); }
+        catch (receiptError) { log(`reminder-skipped receipt write FAILED for ${p.qitemId}: ${(receiptError as Error).message}`); }
+      }
       if (unsupported || !own || !reminderMayPost(opts.queueRepo, p, now())) {
         releaseRef(p.qitemId);
         return { ok: true as const };
@@ -1448,7 +1451,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     starts.push(() => settlement.start());
     stops.push(() => settlement.stop());
   }
-  const statusCards = outboundReady ? new StatusCardFlusher({ db: opts.queueRepo.db, token: bot!, fetchImpl: opts.fetchImpl, log, auto: cfg.statusCards === "on" }) : null;
+  const statusCards = outboundReady ? new StatusCardFlusher({ db: opts.queueRepo.db, token: bot!, fetchImpl: opts.fetchImpl, log, auto: () => statusCardsOn(opts.home) }) : null;
   if (statusCards) {
     starts.push(() => statusCards.start());
     stops.push(() => statusCards.stop());

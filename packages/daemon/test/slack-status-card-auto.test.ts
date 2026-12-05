@@ -13,9 +13,10 @@ import { EventBus } from "../src/domain/event-bus.js";
 import { QueueRepository } from "../src/domain/queue-repository.js";
 import { queueRoutes } from "../src/routes/queue.js";
 import { ThreadSeatMap } from "../src/domain/gateway/slack/thread-seat-map.js";
+import { rootForRow } from "../src/domain/gateway/slack/thread-delegation.js";
 import { StatusCardFlusher, ThreadStatusCards } from "../src/domain/gateway/slack/status-cards.js";
-import { desiredReaction, renderThreadStatus, threadMembers } from "../src/domain/gateway/slack/status-card-members.js";
-import { DEFAULT_CONFIG, saveConfig } from "../src/domain/gateway/slack/config.js";
+import { desiredReaction, renderThreadStatus, taggedThreadRows, threadMembers } from "../src/domain/gateway/slack/status-card-members.js";
+import { DEFAULT_CONFIG, saveConfig, statusCardsOn } from "../src/domain/gateway/slack/config.js";
 import type { FetchImpl } from "../src/domain/gateway/slack/slack-api.js";
 
 const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
@@ -40,7 +41,7 @@ describe("automatic thread status card", () => {
     if (method.startsWith("reactions.") && failReactions) return reply({ ok: false, error: failReactions });
     return reply({ ok: true, ts: "50.1", channel: body.channel });
   };
-  const flusher = (auto = true) => new StatusCardFlusher({ db, token, fetchImpl, log: (m) => logs.push(m), now: () => new Date(clock), auto });
+  const flusher = (auto = true) => new StatusCardFlusher({ db, token, fetchImpl, log: (m) => logs.push(m), now: () => new Date(clock), auto: () => auto });
   const post = (session: string, body: unknown) => app.request("/api/queue/status-card", {
     method: "POST", headers: { "Content-Type": "application/json", "X-OpenRig-Session": session }, body: JSON.stringify(body) });
   const cardCalls = () => calls.filter((c) => c.method === "chat.postMessage" || c.method === "chat.update");
@@ -237,5 +238,72 @@ describe("automatic thread status card", () => {
     await f.flush();
     expect(reactionCalls()).toHaveLength(2);
     expect(new ThreadStatusCards(db).get("C-TEST", "10.1")?.reaction).toBe("raised_hand");
+  });
+
+  it("follows a status-cards change in the config without a rewire, for the note route and the flusher alike", async () => {
+    const f = new StatusCardFlusher({ db, token, fetchImpl, log: (m) => logs.push(m), now: () => new Date(clock), auto: () => statusCardsOn(home) });
+    await work("Build the fix");
+    await f.flush();
+    expect(calls).toEqual([]);
+    turnOn();
+    expect(await (await post("lead@rig", { qitemId: rootId, body: "Waiting on CI" })).json()).toMatchObject({ state: "note-set" });
+    clock += 6_000;
+    await f.flush();
+    expect(String(cardCalls()[0]!.body.text)).toContain("Waiting on CI");
+    saveConfig({ ...DEFAULT_CONFIG, statusCards: "off" }, home);
+    expect((await post("lead@rig", { qitemId: rootId, clear: true })).status).toBe(409);
+    const before = calls.length;
+    clock += 6_000;
+    await work("Another step");
+    await f.flush();
+    expect(calls).toHaveLength(before);
+  });
+
+  it("does not recreate the card of a thread whose root row was erased, and leaves the posted message alone", async () => {
+    const build = await work("Build the fix");
+    const f = flusher();
+    await f.flush();
+    expect(cardCalls()).toHaveLength(1);
+    db.prepare("DELETE FROM thread_status_cards").run();
+    db.prepare("DELETE FROM queue_items WHERE qitem_id = ?").run(rootId);
+    clock += 6_000;
+    await f.flush();
+    expect(cardCalls()).toHaveLength(1);
+    expect(new ThreadStatusCards(db).get("C-TEST", "10.1")).toBeNull();
+    expect(build.qitemId).toBeTruthy();
+  });
+
+  it("says once when more open threads or tagged rows exist than a refresh covers", async () => {
+    const map = new ThreadSeatMap(db);
+    for (let i = 0; i < 201; i++) {
+      const row = await repo.create({ sourceSession: "lead@rig", destinationSession: human, summary: `Ask ${i}`, body: "Approve?", nudge: false, humanAlert: true });
+      map.open({ threadTs: `${20 + i}.1`, channel: "C-TEST", human, seat: "lead@rig", conversationId: row.qitemId });
+      await repo.create({ sourceSession: "lead@rig", destinationSession: human, humanIntent: "update", summary: `Reply ${i}`, body: "x", nudge: false, replyTo: row.qitemId });
+    }
+    await work("Build the fix");
+    const f = flusher();
+    await f.flush();
+    clock += 6_000;
+    await f.flush();
+    expect(logs.filter((l) => l.includes("more than 200 open threads"))).toHaveLength(1);
+    expect(logs.some((l) => l.includes("more than 500 rows"))).toBe(false);
+  });
+
+  it("reads a tagged-row scan past the limit as truncated", async () => {
+    for (let i = 0; i < 501; i++) {
+      db.prepare("INSERT INTO queue_items (qitem_id, ts_created, ts_updated, source_session, destination_session, state, priority, body, tags) VALUES (?, ?, ?, ?, ?, 'pending', 'routine', 'x', ?)")
+        .run(`q-tag-${i}`, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", "lead@rig", "worker@rig", JSON.stringify([`thread:${rootId}`]));
+    }
+    const scan = taggedThreadRows(db);
+    expect(scan.truncated).toBe(true);
+    expect(scan.byRoot.get(rootId)).toHaveLength(500);
+  });
+
+  it("reads a row's chain without computing its waiting state", async () => {
+    const reply = await repo.create({ sourceSession: "lead@rig", destinationSession: human, humanIntent: "update", summary: "Reply", body: "x", nudge: false, replyTo: rootId });
+    const read = vi.spyOn(repo, "getById");
+    expect(rootForRow(repo, new ThreadSeatMap(db), reply.qitemId)?.conversationId).toBe(rootId);
+    expect(read.mock.calls.length).toBeGreaterThan(0);
+    for (const call of read.mock.calls) expect(call[1]).toEqual({ waiting: false });
   });
 });

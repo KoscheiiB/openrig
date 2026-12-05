@@ -153,6 +153,16 @@ describe("#899 reactions on an ask", () => {
     expect(h.rows).toEqual([]);
   });
 
+  it("the app's own reaction is dropped without a refusal in the log", async () => {
+    const h = harness({ admitted: false });
+    const envelope = (event: SlackEvent) => ({ envelope_id: "env-1", type: "events_api", payload: { event, authorizations: [{ user_id: "UBOT", is_bot: true }] } });
+    for (const type of ["reaction_added", "reaction_removed"]) {
+      expect(await handleEnvelope(envelope(reaction({ type, user: "UBOT" })), () => {}, h.router)).toMatchObject({ status: "ignored", reason: "own-reaction" });
+    }
+    expect(h.logs.join("\n")).not.toContain("REFUSED");
+    expect(await handleEnvelope(envelope(reaction({ user: "U1" })), () => {}, h.router)).toMatchObject({ status: "refused" });
+  });
+
   it("are admitted only when a person reacted to a message", () => {
     expect(ingestDecision(reaction())).toEqual({ ingest: true });
     expect(ingestDecision(reaction({ item: { type: "file", ts: "400.0" } }))).toEqual({ ingest: false, reason: "reaction-target" });

@@ -74,13 +74,14 @@ describe("timed reminders for a pending human ask", () => {
   let quiet: HumanQuietStore;
   let wire: ReturnType<typeof buildSlackGatewayWire>;
   let posts: Array<Record<string, unknown>>;
+  let logs: string[];
   let base: number;
   let clock: number;
 
   const startWire = () => {
     wire = buildSlackGatewayWire({
       home, queueRepo: repo, registry: { loadHumanRegistry: () => registry as never, resolveSlackHandle }, outboundIntervalMs: 3_600_000,
-      now: () => new Date(clock),
+      now: () => new Date(clock), log: (message) => logs.push(message),
       fetchImpl: async (url, init) => {
         if (String(url).includes("chat.postMessage")) {
           posts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
@@ -99,6 +100,7 @@ describe("timed reminders for a pending human ask", () => {
     home = mkdtempSync(join(tmpdir(), "reminders-"));
     quiet = new HumanQuietStore(db);
     posts = [];
+    logs = [];
     const secrets = join(home, "slack.env");
     writeFileSync(secrets, "SLACK_BOT_TOKEN=xoxb-EXAMPLE-fake\n", { mode: 0o600 });
     saveConfig({ ...DEFAULT_CONFIG, enabled: true, channel: "C-TEST", secretsEnvFile: secrets }, home);
@@ -235,6 +237,23 @@ describe("timed reminders for a pending human ask", () => {
     expect(await evaluate(62)).toMatchObject({ dispatched: 0 });
     const summary = reminderSummary(repo, home, repo.getById(row.qitemId)!);
     expect(summary).toMatchObject({ sent: 0, skipped: "thread-in-another-channel" });
+  });
+
+  it("a failed write of the skip note is logged and does not fail the delivery", async () => {
+    setSchedule([60]);
+    const row = await postedAsk();
+    wire.stop();
+    saveConfig({ ...DEFAULT_CONFIG, enabled: true, channel: "C-TEST", secretsEnvFile: join(home, "slack.env"), humanReminders: { backoffMinutes: [60] },
+      channelMap: [{ match: "asker@r", channel: "C-ELSEWHERE" }] }, home);
+    const update = repo.update.bind(repo);
+    vi.spyOn(repo, "update").mockImplementation((input) => {
+      if (String(input.transitionNote ?? "").startsWith("human-reminder-skipped ")) throw new Error("row is closed");
+      return update(input);
+    });
+    startWire();
+    expect(await evaluate(61)).toMatchObject({ dispatched: 1 });
+    await vi.waitFor(() => expect(logs.some((l) => l.includes("reminder-skipped receipt write FAILED") && l.includes("row is closed"))).toBe(true));
+    expect(posts).toHaveLength(1);
   });
 
   it("answering or closing the row cancels its reminders, including one still waiting to post", async () => {

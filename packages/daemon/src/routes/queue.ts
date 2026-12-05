@@ -68,7 +68,7 @@ import { REMIND_TAG_PREFIX } from "../domain/gateway/slack/human-reminder-schedu
 import type { WatchdogJobsRepository } from "../domain/watchdog-jobs-repository.js";
 import { reconcileHumanReminderJob, reminderSummary } from "../domain/policies/human-reminder.js";
 import { ThreadStatusCards } from "../domain/gateway/slack/status-cards.js";
-import { loadConfig as loadSlackConfig } from "../domain/gateway/slack/config.js";
+import { statusCardsOn } from "../domain/gateway/slack/config.js";
 import { feedPerspective } from "../domain/feed-perspective.js";
 import { waitForQueueItem } from "../domain/queue-read-wait.js";
 import { exemptSlowOpRequest } from "../domain/slow-op-recorder.js";
@@ -298,10 +298,6 @@ export function queueRoutes(): Hono {
 
   function getRepo(c: { get: (key: string) => unknown }): QueueRepository {
     return c.get("queueRepo" as never) as QueueRepository;
-  }
-  function statusCardsOn(): boolean {
-    try { return loadSlackConfig(getOpenRigHome()).statusCards === "on"; }
-    catch { return false; }
   }
   /** A row that carries a `remind:` tag needs the reminder job registered; a failure to register it never fails the write. */
   function armReminderJob(c: Context, tags: readonly string[] | null | undefined): void {
@@ -2133,7 +2129,7 @@ export function queueRoutes(): Hono {
     if (typeof body.qitemId !== "string" || !body.qitemId || clear === (text !== null) || (text !== null && text.trim() === "")) {
       return c.json({ error: "status_card_invalid", message: "qitemId and either a non-empty body or clear are required; nothing was written" }, 400);
     }
-    const auto = statusCardsOn();
+    const auto = statusCardsOn(getOpenRigHome());
     if (clear && !auto) {
       return c.json({ error: "status_cards_off", message: "Status cards are off, so there is no note to clear; turn them on with rig slack setup --status-cards on" }, 409);
     }

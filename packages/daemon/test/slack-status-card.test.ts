@@ -170,6 +170,40 @@ describe("thread status card", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("finds an earlier card on a later page of a long thread instead of posting a second", async () => {
+    await setCard(rootId, "Step 1");
+    db.prepare("UPDATE thread_status_cards SET last_error = 'first post not confirmed'").run();
+    const cursors: Array<string | null> = [];
+    const paged: FetchImpl = async (url, init) => {
+      const method = String(url).split("?")[0]!.split("/").pop()!;
+      if (method !== "conversations.replies") { calls.push({ method, body: JSON.parse(String(init?.body)) }); return reply({ ok: true, ts: "50.9" }); }
+      const cursor = new URL(String(url)).searchParams.get("cursor");
+      cursors.push(cursor);
+      return reply(cursor
+        ? { ok: true, messages: [{ ts: "50.1", blocks: [{ type: "section", block_id: "or-status-card" }] }] }
+        : { ok: true, messages: [{ ts: "20.1" }], response_metadata: { next_cursor: "page-2" } });
+    };
+    await new StatusCardFlusher({ db, token, fetchImpl: paged, log: () => {}, now: () => new Date(clock) }).flush();
+    expect(cursors).toEqual([null, "page-2"]);
+    expect(calls.map((c) => c.method)).toEqual(["chat.update"]);
+    expect(calls[0]!.body).toMatchObject({ ts: "50.1" });
+  });
+
+  it("gives up once, and logs once, when the thread can't be read for lack of a scope", async () => {
+    await setCard(rootId, "Step 1");
+    db.prepare("UPDATE thread_status_cards SET last_error = 'first post not confirmed'").run();
+    const logs: string[] = [];
+    let reads = 0;
+    const refused: FetchImpl = async () => { reads++; return reply({ ok: false, error: "missing_scope" }); };
+    const f = new StatusCardFlusher({ db, token, fetchImpl: refused, log: (m) => logs.push(m), now: () => new Date(clock) });
+    await f.flush();
+    clock += 600_000;
+    await f.flush();
+    expect(reads).toBe(1);
+    expect(calls).toHaveLength(0);
+    expect(logs.filter((l) => l.includes("missing_scope"))).toHaveLength(1);
+  });
+
   it("stops retrying a card Slack refuses for good, and tries again only for a newer body", async () => {
     await setCard(rootId, "Step 1");
     const f = flusher();

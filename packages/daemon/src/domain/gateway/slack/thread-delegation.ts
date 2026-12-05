@@ -67,13 +67,13 @@ export function isThreadDelegate(queueRepo: QueueRepository, root: ThreadMapping
  *  whether the chain ended by itself (no earlier row) rather than at the depth bound. */
 export function walkToRoot(queueRepo: QueueRepository, threadMap: ThreadSeatMap, qitemId: string):
   { root: ThreadMapping | null; last: QueueItem | null; complete: boolean } {
-  let item = queueRepo.getById(qitemId);
+  let item = queueRepo.getById(qitemId, { waiting: false });
   let last = item;
   for (let depth = 0; item && depth < REPLY_TO_CHAIN_LIMIT; depth++) {
     const root = threadMap.resolveByConversation(item.qitemId);
     if (root) return { root, last: item, complete: false };
     last = item;
-    item = item.replyTo ? queueRepo.getById(item.replyTo) : null;
+    item = item.replyTo ? queueRepo.getById(item.replyTo, { waiting: false }) : null;
   }
   return { root: null, last, complete: item === null };
 }

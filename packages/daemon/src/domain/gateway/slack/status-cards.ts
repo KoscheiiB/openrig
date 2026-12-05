@@ -15,7 +15,7 @@ import type Database from "better-sqlite3";
 import { callWebApi, postChatMessage, type FetchImpl } from "./slack-api.js";
 import { SLACK_SECTION_CAP, escapeSlackText, redactSecrets } from "./message.js";
 import { goneErrors, permanentErrors } from "./settled-asks.js";
-import { desiredReaction, renderThreadStatus, taggedThreadRows, threadMembers } from "./status-card-members.js";
+import { TAGGED_ROW_LIMIT, desiredReaction, renderThreadStatus, taggedThreadRows, threadMembers } from "./status-card-members.js";
 import { ThreadSeatMap, type ThreadMapping } from "./thread-seat-map.js";
 
 const MIN_EDIT_INTERVAL_MS = 5_000;
@@ -23,6 +23,7 @@ const TICK_MS = 2_000;
 const RETRY_AFTER_FAILURE_MS = 60_000;
 const REFRESH_INTERVAL_MS = 5_000;
 const ROOTS_PER_REFRESH = 200;
+const REPLY_PAGES = 50;
 const BLOCK_ID = "or-status-card";
 const FIRST_POST_UNCONFIRMED = "first post not confirmed";
 const sending = new Set<string>();
@@ -108,25 +109,28 @@ export class ThreadStatusCards {
     return this.get(root.channel, root.threadTs)!;
   }
 
-  /** The open threads that have rows to show or a card already, plus those named by a `thread:` tag. */
-  autoRoots(tagged: Map<string, string[]>): ThreadMapping[] {
+  /** The newest open threads that have rows to show or a card already, plus those named by a `thread:` tag, whose root row
+   *  still exists; `truncated` when older open threads were left out. */
+  autoRoots(tagged: Map<string, string[]>): { roots: ThreadMapping[]; truncated: boolean } {
     const map = new ThreadSeatMap(this.db);
-    const rows = this.db.prepare(
-      `SELECT t.channel, t.thread_ts FROM thread_seat_map t WHERE t.state = 'open' AND (
+    const found = this.db.prepare(
+      `SELECT t.channel, t.thread_ts FROM thread_seat_map t WHERE t.state = 'open'
+         AND EXISTS (SELECT 1 FROM queue_items r WHERE r.qitem_id = t.conversation_id) AND (
          EXISTS (SELECT 1 FROM queue_items q WHERE q.reply_to = t.conversation_id)
          OR EXISTS (SELECT 1 FROM thread_status_cards c WHERE c.channel = t.channel AND c.thread_ts = t.thread_ts))
        ORDER BY CAST(t.thread_ts AS REAL) DESC LIMIT ?`,
-    ).all(ROOTS_PER_REFRESH) as Array<{ channel: string; thread_ts: string }>;
+    ).all(ROOTS_PER_REFRESH + 1) as Array<{ channel: string; thread_ts: string }>;
     const roots = new Map<string, ThreadMapping>();
-    for (const row of rows) {
+    for (const row of found.slice(0, ROOTS_PER_REFRESH)) {
       const root = map.resolveByThread(row.thread_ts, row.channel);
       if (root) roots.set(`${root.channel}:${root.threadTs}`, root);
     }
+    const rootRowExists = this.db.prepare("SELECT 1 FROM queue_items WHERE qitem_id = ?");
     for (const id of tagged.keys()) {
       const root = map.resolveByConversation(id);
-      if (root && root.state === "open") roots.set(`${root.channel}:${root.threadTs}`, root);
+      if (root && root.state === "open" && rootRowExists.get(id)) roots.set(`${root.channel}:${root.threadTs}`, root);
     }
-    return [...roots.values()];
+    return { roots: [...roots.values()], truncated: found.length > ROOTS_PER_REFRESH };
   }
 
   /** Cards whose requested body is not yet the posted one and whose thread is still open, oldest request first. */
@@ -146,8 +150,8 @@ export interface StatusCardFlusherOpts {
   fetchImpl?: FetchImpl;
   log: (message: string) => void;
   now?: () => Date;
-  /** Status cards are on: OpenRig renders each thread's card from its rows and keeps the root's reaction current. */
-  auto?: boolean;
+  /** Asked on every pass: whether status cards are on, so OpenRig renders each thread's card from its rows and keeps the root's reaction current. */
+  auto?: () => boolean;
 }
 
 export class StatusCardFlusher {
@@ -156,6 +160,7 @@ export class StatusCardFlusher {
   private lastRefreshAt = 0;
   private reactionsUnavailable = false;
   private readonly reactionRetryAt = new Map<string, number>();
+  private readonly limitsLogged = new Set<string>();
   private readonly cards: ThreadStatusCards;
   private readonly now: () => Date;
   constructor(private readonly opts: StatusCardFlusherOpts) {
@@ -181,7 +186,7 @@ export class StatusCardFlusher {
     this.running = true;
     let sent = 0;
     try {
-      if (this.opts.auto && this.now().getTime() - this.lastRefreshAt >= REFRESH_INTERVAL_MS) {
+      if (this.opts.auto?.() && this.now().getTime() - this.lastRefreshAt >= REFRESH_INTERVAL_MS) {
         this.lastRefreshAt = this.now().getTime();
         await this.refresh();
       }
@@ -206,12 +211,21 @@ export class StatusCardFlusher {
 
   /** Renders every thread that has rows to show, and moves each root's reaction to match. */
   private async refresh(): Promise<void> {
-    const tagged = taggedThreadRows(this.opts.db);
-    for (const root of this.cards.autoRoots(tagged)) {
+    const { byRoot: tagged, truncated: taggedCut } = taggedThreadRows(this.opts.db);
+    const { roots, truncated: rootsCut } = this.cards.autoRoots(tagged);
+    this.logLimitOnce("tagged", taggedCut, `status cards: more than ${TAGGED_ROW_LIMIT} rows are tagged thread:, so the oldest are not on any card`);
+    this.logLimitOnce("roots", rootsCut, `status cards: more than ${ROOTS_PER_REFRESH} open threads, so the oldest are no longer refreshed`);
+    for (const root of roots) {
       const members = threadMembers(this.opts.db, root, tagged.get(root.conversationId));
       const card = this.cards.requestRendered(root, renderThreadStatus(members, this.cards.get(root.channel, root.threadTs)?.note ?? null));
       await this.swapReaction(card, desiredReaction(members));
     }
+  }
+
+  private logLimitOnce(limit: string, hit: boolean, message: string): void {
+    if (hit && !this.limitsLogged.has(limit)) this.opts.log(message);
+    if (hit) this.limitsLogged.add(limit);
+    else this.limitsLogged.delete(limit);
   }
 
   /** Puts `wanted` on the root message in place of the reaction there. A workspace whose app lacks the reactions scope is left
@@ -245,14 +259,22 @@ export class StatusCardFlusher {
     }
   }
 
-  /** The card an earlier first post may have left in the thread: its message ts, null when there is none, undefined when the
-   *  thread can't be read. */
-  private async findPostedCard(card: StatusCard): Promise<string | null | undefined> {
-    const read = await callWebApi("conversations.replies", this.opts.token, { channel: card.channel, ts: card.threadTs, limit: 200 },
-      this.opts.fetchImpl, undefined, "get-query");
-    if (!read.ok) return undefined;
-    const messages = (read.json.messages ?? []) as Array<{ ts?: string; blocks?: Array<{ block_id?: string }> }>;
-    return messages.find((m) => m.blocks?.some((b) => b.block_id === BLOCK_ID))?.ts ?? null;
+  /** The card an earlier first post may have left in the thread, read across all its replies: its message ts, null when there
+   *  is none, or the refusal when the thread can't be read. */
+  private async findPostedCard(card: StatusCard): Promise<{ ts: string | null } | { error: string; retryAfterSeconds?: number }> {
+    let cursor: string | undefined;
+    for (let page = 0; page < REPLY_PAGES; page++) {
+      const read = await callWebApi("conversations.replies", this.opts.token, { channel: card.channel, ts: card.threadTs, limit: 200, cursor },
+        this.opts.fetchImpl, undefined, "get-query");
+      if (!read.ok) return { error: read.error ?? "could not check the thread for an earlier card", retryAfterSeconds: read.retryAfterSeconds };
+      const messages = (read.json.messages ?? []) as Array<{ ts?: string; blocks?: Array<{ block_id?: string }> }>;
+      const found = messages.find((m) => m.blocks?.some((b) => b.block_id === BLOCK_ID))?.ts;
+      if (found) return { ts: found };
+      const next = (read.json.response_metadata as { next_cursor?: unknown } | undefined)?.next_cursor;
+      cursor = typeof next === "string" && next.trim() ? next.trim() : undefined;
+      if (!cursor) break;
+    }
+    return { ts: null };
   }
 
   private async send(card: StatusCard): Promise<boolean> {
@@ -263,8 +285,10 @@ export class StatusCardFlusher {
     if (messageTs === null) {
       if (card.lastError !== null) {
         const earlier = await this.findPostedCard(card);
-        if (earlier === undefined) error = "could not check the thread for an earlier card";
-        else messageTs = earlier;
+        if ("error" in earlier) {
+          error = earlier.error;
+          if (earlier.retryAfterSeconds) retryAfterMs = Math.max(retryAfterMs, earlier.retryAfterSeconds * 1000);
+        } else messageTs = earlier.ts;
       }
     }
     if (error === undefined && messageTs === null) {

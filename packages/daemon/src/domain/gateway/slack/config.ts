@@ -161,6 +161,11 @@ export function loadConfig(home?: string): SlackConnectorConfig {
   return cfg;
 }
 
+export function statusCardsOn(home?: string): boolean {
+  try { return loadConfig(home).statusCards === "on"; }
+  catch { return false; }
+}
+
 export function saveConfig(cfg: SlackConnectorConfig, home?: string): string {
   validateConfig(cfg);
   const p = configPathFor(home);

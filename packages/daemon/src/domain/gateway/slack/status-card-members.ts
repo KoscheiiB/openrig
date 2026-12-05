@@ -12,6 +12,7 @@ export const THREAD_TAG_PREFIX = "thread:";
 export const REACTION_DONE = "white_check_mark";
 export const REACTION_WAITING = "raised_hand";
 
+export const TAGGED_ROW_LIMIT = 500;
 const MEMBER_LIMIT = 40;
 const LINE_LIMIT = 15;
 const SUMMARY_CHARS = 100;
@@ -35,11 +36,13 @@ interface MemberRow {
   blocked_on: string | null; human_intent: string | null; ts_created: string;
 }
 
-/** The thread tags on rows of the queue, as root row id to the rows that name it. One scan serves every thread. */
-export function taggedThreadRows(db: Database.Database): Map<string, string[]> {
-  const rows = db.prepare(
-    "SELECT qitem_id, tags FROM queue_items WHERE tags LIKE ? AND json_valid(tags) ORDER BY rowid DESC LIMIT 500",
-  ).all(`%"${THREAD_TAG_PREFIX}%`) as Array<{ qitem_id: string; tags: string }>;
+/** The thread tags on the newest rows of the queue, as root row id to the rows that name it; `truncated` when older tagged
+ *  rows were left out. One scan serves every thread. */
+export function taggedThreadRows(db: Database.Database): { byRoot: Map<string, string[]>; truncated: boolean } {
+  const found = db.prepare(
+    "SELECT qitem_id, tags FROM queue_items WHERE tags LIKE ? AND json_valid(tags) ORDER BY rowid DESC LIMIT ?",
+  ).all(`%"${THREAD_TAG_PREFIX}%`, TAGGED_ROW_LIMIT + 1) as Array<{ qitem_id: string; tags: string }>;
+  const rows = found.slice(0, TAGGED_ROW_LIMIT);
   const byRoot = new Map<string, string[]>();
   for (const row of rows) {
     for (const tag of JSON.parse(row.tags) as unknown[]) {
@@ -48,7 +51,7 @@ export function taggedThreadRows(db: Database.Database): Map<string, string[]> {
       byRoot.set(root, [...(byRoot.get(root) ?? []), row.qitem_id]);
     }
   }
-  return byRoot;
+  return { byRoot, truncated: found.length > rows.length };
 }
 
 function memberIds(db: Database.Database, root: ThreadMapping, tagged: readonly string[]): string[] {
