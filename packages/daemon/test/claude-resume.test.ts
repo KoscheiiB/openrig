@@ -63,6 +63,17 @@ describe("ClaudeResumeAdapter", () => {
     } finally { fs.rmSync(openrigHome, { recursive: true, force: true }); }
   });
 
+  it("a restored seat's own config folder joins the credential deny rules", async () => {
+    const tmux = mockTmux();
+    const adapter = new ClaudeResumeAdapter(tmux, { openrigHome: os.tmpdir(), maxWaitMs: 1, sleep: async () => {} });
+    const args: Parameters<ClaudeResumeAdapter["resume"]> = ["seat@rig", "claude_id", "previous", "/repo"];
+    args[14] = { deny: ["Read(./x)"] };
+    args[19] = { args: [], configDir: "/accounts/work", warnings: [] };
+    await adapter.resume(...args);
+    const settings = JSON.parse(/'--settings' '([^']+)'/.exec(vi.mocked(tmux.sendText).mock.calls[0]![1])![1]!);
+    expect(settings.permissions.deny).toContain("Read(//accounts/work/.credentials.json)");
+  });
+
   it("checks the captured settings actually sent by a provider restore", async () => {
     const tmux = mockTmux();
     const openrigHome = fs.mkdtempSync(path.join(os.tmpdir(), "claude-settings-"));

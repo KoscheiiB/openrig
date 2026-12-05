@@ -80,6 +80,18 @@ it.each(["fresh", "resume", "fork"] as const)("delivers oversized composed Claud
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }
 });
 
+it("a launch's own config folder joins the credential deny rules", async () => {
+  const tmux = mockTmux();
+  const adapter = new ClaudeCodeAdapter({ tmux, fsOps: mockFs(), stateDir: os.tmpdir(), sleep: async () => {} });
+  const result = await adapter.launchHarness({ ...makeBinding(), claudePermissions: { deny: ["Read(./x)"] },
+    claudeLaunch: { args: [], configDir: "/accounts/work", warnings: [] } }, { name: "dev-builder@workshop" });
+  expect(result).toMatchObject({ ok: true });
+  const command = vi.mocked(tmux.sendText).mock.calls[0]![1];
+  const settings = JSON.parse(/'--settings' '([^']+)'/.exec(command)![1]!);
+  expect(settings.permissions.deny).toContain("Read(//accounts/work/.credentials.json)");
+  expect(settings.permissions.deny).toContain("Bash(*/accounts/work/settings.json*)");
+});
+
 it("checks the captured settings actually sent on a provider continuation", async () => {
   const tmux = mockTmux();
   const stateDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "claude-settings-"));

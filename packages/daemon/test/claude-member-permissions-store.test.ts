@@ -17,7 +17,7 @@ import { EventBus } from "../src/domain/event-bus.js";
 import { SeatLifecycleService } from "../src/domain/seat-lifecycle-service.js";
 import { NativePermissionStore } from "../src/domain/native-permission-store.js";
 import { readClaudePermissionRules, validateClaudePermissionRules } from "../src/domain/claude-permission-rules.js";
-import { operationalLaunchArgs } from "../src/adapters/kernel-authority.js";
+import { operationalLaunchArgs, claudeCredentialDenyRules } from "../src/adapters/kernel-authority.js";
 import type { TmuxAdapter } from "../src/adapters/tmux.js";
 
 const opened: Database.Database[] = [];
@@ -52,8 +52,9 @@ describe("current member Claude rules (offline, no native enforcement claim)", (
     const store = new NativePermissionStore(f.db), planned = store.launchOverride(f.a.id, "claude-code");
     expect(planned.teamPermissionDefault).toBe(true);
     expect(planned.claudePermissions).toEqual(rules);
+    expect(claudeCredentialDenyRules(rules.allow)).toHaveLength(28);
     expect(new SeatStatusService({ rigRepo: f.rigRepo }).getStatus(update.seatRef)).toMatchObject({ ok: true, status: {
-      permissions: { nativeEffect: "unverified", account: { basis: "planned", openRigAdds: { claudeDeny: rules.deny } } },
+      permissions: { nativeEffect: "unverified", account: { basis: "planned", openRigAdds: { claudeDeny: [...rules.deny, ...claudeCredentialDenyRules(rules.allow)] } } },
     } });
     expect(operationalLaunchArgs("claude-code", planned).filter(arg => arg === "--settings")).toHaveLength(1);
     expect(await f.service.setPermissions({ ...update, rules: { allow: [], deny: [] } })).toMatchObject({ ok: true, changed: true });

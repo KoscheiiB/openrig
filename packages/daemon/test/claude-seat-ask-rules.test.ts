@@ -125,9 +125,10 @@ describe("the audited set-permissions path records, plans and exports the comple
     const planned = new NativePermissionStore(f.db).launchOverride(f.a.id, "claude-code");
     expect(planned.claudePermissions).toEqual(selected);
     expect(settingsOf(operationalLaunchArgs("claude-code", planned)).permissions.ask).toEqual(expect.arrayContaining(selected.ask));
+    expect(claudeCredentialDenyRules()).toContain("Bash(*$HOME/.claude.json*)");
     const status = new SeatStatusService({ rigRepo: f.rigRepo }).getStatus("dev-a@rules");
     expect(status).toMatchObject({ ok: true, status: { permissions: { account: { basis: "planned",
-      openRigAdds: { claudeAsk: expect.arrayContaining(selected.ask), claudeDeny: selected.deny } } } } });
+      openRigAdds: { claudeAsk: expect.arrayContaining(selected.ask), claudeDeny: [...selected.deny, ...claudeCredentialDenyRules()] } } } } });
 
     const legacy = new RigSpecExporter({ rigRepo: f.rigRepo, sessionRegistry: new SessionRegistry(f.db) }).exportRig(f.a.rigId);
     const flat = LegacyRigSpecCodec.parse(LegacyRigSpecCodec.serialize(legacy as import("../src/domain/types.js").LegacyRigSpec));

@@ -5,7 +5,7 @@ import { NativePermissionStore } from "../src/domain/native-permission-store.js"
 import { planPermissionAccount, planRestorePermission } from "../src/domain/permission-account.js";
 import { claudePostureFlag } from "../src/adapters/yolo-mode.js";
 import { SeatStatusService } from "../src/domain/seat-status-service.js";
-import { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK } from "../src/adapters/kernel-authority.js";
+import { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK, claudeCredentialDenyRules } from "../src/adapters/kernel-authority.js";
 import { SessionRegistry } from "../src/domain/session-registry.js";
 import { readReceivingAgentSetting } from "../src/domain/queue-owner.js";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code-adapter.js";
@@ -48,6 +48,21 @@ describe("the planned permission account", () => {
     expect(account.summary).toContain(`OpenRig adds ${TEAM_CLAUDE_ALLOW.length} allowances and asks before ${TEAM_CLAUDE_ASK.length} lifecycle commands`);
     expect(account.unknown.join(" ")).toContain("aren't read here");
     expect(account.controls[0]).toBe('rig seat set-permissions dev-builder@workshop --mode <mode> --reason "<why>"');
+  });
+
+  it("lists the credential deny rules and says how to opt out, for a team-default seat and a kernel seat", () => {
+    for (const rigName of ["workshop", "kernel"]) {
+      const { db, node } = seat("claude-code", rigName);
+      const account = planPermissionAccount(db, node.id, `dev-builder@${rigName}`, "claude-code", env);
+      expect(account.openRigAdds.claudeDeny).toEqual(claudeCredentialDenyRules());
+      expect(account.openRigAdds.claudeDeny).toContain("Read(~/.claude/.credentials.json)");
+      expect(account.openRigAdds.notes.join(" ")).toContain("opts out of a default rule by listing the identical rule");
+    }
+  });
+
+  it("leaves a Codex seat without them", () => {
+    const { db, node } = seat("codex");
+    expect(planPermissionAccount(db, node.id, "dev-builder@workshop", "codex", env).openRigAdds.claudeDeny).toBeUndefined();
   });
 
   it("leaves seat decide-permission out of the asks only on the host's receiving agent, and says why", () => {
