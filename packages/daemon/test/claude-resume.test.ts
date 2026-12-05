@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ClaudeResumeAdapter } from "../src/adapters/claude-resume.js";
+import { claudeCredentialDenyRules } from "../src/adapters/kernel-authority.js";
 import type { TmuxAdapter, TmuxResult } from "../src/adapters/tmux.js";
 import type { ClaudeManagedLaunch } from "../src/domain/claude-managed-launch.js";
 import type { SeatLaunchEnvironment } from "../src/domain/seat-launch-environment.js";
@@ -58,7 +59,7 @@ describe("ClaudeResumeAdapter", () => {
     try {
       const file = /--settings'? '([^']+\.json)'/.exec(vi.mocked(tmux.sendText).mock.calls[0]?.[1] ?? "")?.[1];
       expect(file, JSON.stringify(result)).toBeDefined();
-      expect(JSON.parse(fs.readFileSync(file!, "utf8")).permissions.deny).toEqual(args[14]!.deny);
+      expect(JSON.parse(fs.readFileSync(file!, "utf8")).permissions.deny).toEqual([...args[14]!.deny!, ...claudeCredentialDenyRules()]);
     } finally { fs.rmSync(openrigHome, { recursive: true, force: true }); }
   });
 
@@ -307,7 +308,7 @@ describe("ClaudeResumeAdapter", () => {
       expect(sendShellCommand).toHaveBeenCalledTimes(1);
       const launch = sendShellCommand.mock.calls[0]![1];
       expect(launch).toContain(step);
-      expect(launch).toContain('"deny":["Read(../peer/**)"]');
+      expect(launch).toContain('"deny":["Read(../peer/**)","Read(~/.claude/settings.json)"');
       expect(launch).toContain("--resume 'conversation'");
     });
 
@@ -341,7 +342,7 @@ describe("ClaudeResumeAdapter", () => {
         ...Array(6).fill(undefined), { allow: [], deny: ["Read(../peer/**)"] }, ...Array(5).fill(undefined), block);
       const launch = String(sendText.mock.calls[0]![1]);
       expect(launch.match(/'--settings'/g)).toHaveLength(1);
-      expect(launch).toContain('"deny":["Read(../peer/**)"]');
+      expect(launch).toContain('"deny":["Read(../peer/**)","Read(~/.claude/settings.json)"');
       expect(launch).toContain(`"autoMode":${JSON.stringify(block)}`);
     });
 

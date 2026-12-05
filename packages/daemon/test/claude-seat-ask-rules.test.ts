@@ -19,7 +19,7 @@ import { RigSpecExporter } from "../src/domain/rigspec-exporter.js";
 import { RigSpecCodec, LegacyRigSpecCodec } from "../src/domain/rigspec-codec.js";
 import { RigSpecSchema, LegacyRigSpecSchema } from "../src/domain/rigspec-schema.js";
 import { readClaudePermissionRules, validateClaudePermissionRules } from "../src/domain/claude-permission-rules.js";
-import { operationalLaunchArgs, KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK } from "../src/adapters/kernel-authority.js";
+import { claudeCredentialDenyRules, operationalLaunchArgs, KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK } from "../src/adapters/kernel-authority.js";
 import { shellQuote } from "../src/adapters/shell-quote.js";
 import { composedSeatPermissionPolicy, sendsSeatPermissionPolicy } from "../src/domain/claude-continuation-launch.js";
 import { ClaudeResumeAdapter } from "../src/adapters/claude-resume.js";
@@ -100,7 +100,7 @@ describe("launch composition puts the seat's asks in the one --settings value", 
 
   it("composes a seat without asks byte for byte as before", () => {
     const choice = { permissionMode: "default", managedCompaction: false, claudePermissions: allowDeny };
-    expect(operationalLaunchArgs("claude-code", choice)).toEqual(["--settings", JSON.stringify({ permissions: allowDeny })]);
+    expect(operationalLaunchArgs("claude-code", choice)).toEqual(["--settings", JSON.stringify({ permissions: { allow: allowDeny.allow, deny: [...allowDeny.deny, ...claudeCredentialDenyRules()] } })]);
     expect(operationalLaunchArgs("claude-code", { ...choice, claudePermissions: validateClaudePermissionRules({ ...allowDeny, ask: [] }) }))
       .toEqual(operationalLaunchArgs("claude-code", choice));
   });
@@ -109,7 +109,7 @@ describe("launch composition puts the seat's asks in the one --settings value", 
     const choice = { teamPermissionDefault: true, managedCompaction: true, claudePermissions: selected };
     const settings = settingsOf(operationalLaunchArgs("claude-code", choice));
     expect(settings.permissions.allow).toEqual([...TEAM_CLAUDE_ALLOW, ...selected.allow]);
-    expect(settings.permissions.deny).toEqual(selected.deny);
+    expect(settings.permissions.deny).toEqual([...selected.deny, ...claudeCredentialDenyRules()]);
     expect(settings.permissions.ask).toEqual(expect.arrayContaining(selected.ask));
     expect(settings.hooks).toEqual(settingsOf(operationalLaunchArgs("claude-code", { teamPermissionDefault: true, managedCompaction: true })).hooks);
   });
@@ -210,7 +210,7 @@ describe("restore's resume composes the stored asks", () => {
     args[14] = selected;
     await new ClaudeResumeAdapter(tmux, { maxWaitMs: 1, sleep: async () => {} }).resume(...args);
     const command = vi.mocked(tmux.sendText).mock.calls[0]![1];
-    expect(inlineSettings(command).permissions).toMatchObject({ ask: selected.ask, deny: selected.deny });
+    expect(inlineSettings(command).permissions).toMatchObject({ ask: selected.ask, deny: [...selected.deny, ...claudeCredentialDenyRules()] });
     expect(command).toContain("--resume 'same'");
   });
 
@@ -242,7 +242,7 @@ describe("restore's resume composes the stored asks", () => {
     it("sends the stored selection instead of the running process's rule lists, keeping its other settings and conversation", async () => {
       const { sent, settings } = await continueWith(selected);
       expect(settings.permissions.ask).toEqual(selected.ask);
-      expect(settings.permissions.deny).toEqual(selected.deny);
+      expect(settings.permissions.deny).toEqual([...selected.deny, ...claudeCredentialDenyRules()]);
       expect(settings.permissions.allow).toEqual(expect.arrayContaining(selected.allow));
       expect(settings.permissions.allow).not.toContain("Bash(stale *)");
       expect(settings.custom).toBe("kept");
@@ -263,7 +263,7 @@ describe("restore's resume composes the stored asks", () => {
       const { settings } = await continueWith(allowDeny);
       expect(settings.permissions).not.toHaveProperty("ask");
       expect(settings.permissions.allow).not.toContain("Bash(stale *)");
-      expect(settings.permissions.deny).toEqual(allowDeny.deny);
+      expect(settings.permissions.deny).toEqual([...allowDeny.deny, ...claudeCredentialDenyRules()]);
     });
 
     it.each([true, false])("leaves the running settings as they are for a seat that records no rules (managed: %s)", async managed => {
@@ -444,7 +444,7 @@ describe("the pod-aware launch composes the stored asks on fresh, resume, fork a
   it.each([["fresh", {}], ["resume", { resumeToken: "same" }], ["fork", { forkSource: { kind: "native_id", value: "parent" } }]] as const)("%s", async (_kind, opts) => {
     const { result, command } = await launch({}, opts);
     expect(result).toMatchObject({ ok: true });
-    expect(inlineSettings(command).permissions).toMatchObject({ ask: selected.ask, deny: selected.deny });
+    expect(inlineSettings(command).permissions).toMatchObject({ ask: selected.ask, deny: [...selected.deny, ...claudeCredentialDenyRules()] });
   });
 
   it("a continuation from captured arguments sends the stored selection, not the running rule lists", async () => {
@@ -453,7 +453,7 @@ describe("the pod-aware launch composes the stored asks on fresh, resume, fork a
       { resumeToken: "same" });
     expect(result).toMatchObject({ ok: true });
     const settings = inlineSettings(command);
-    expect(settings.permissions).toMatchObject({ ask: selected.ask, deny: selected.deny });
+    expect(settings.permissions).toMatchObject({ ask: selected.ask, deny: [...selected.deny, ...claudeCredentialDenyRules()] });
     expect(settings.permissions.allow).not.toContain("Bash(stale *)");
     expect(settings.permissions.additionalDirectories).toEqual(["/selected/docs"]);
     expect(settings.custom).toBe("kept");

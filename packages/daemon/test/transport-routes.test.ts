@@ -792,6 +792,27 @@ describe("transport routes", () => {
     expect(body.results.every((r: { ok: boolean }) => r.ok)).toBe(true);
   });
 
+  it("POST /capture masks credential-shaped text in the screen, for one session and for a rig", async () => {
+    seedRig();
+    const key = "sk-ant-api03-" + "a".repeat(40);
+    const tmux = mockTmux({ capturePaneContent: async () => `export TOKEN=${key}\nAuthorization: Bearer ${"b".repeat(30)}\n❯ ` });
+    const transport = new SessionTransport({ db, rigRepo, sessionRegistry, tmuxAdapter: tmux });
+    const app = createApp({ sessionTransport: transport });
+    const post = (body: object) => app.request("/api/transport/capture", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+    const rig = await (await post({ rig: "my-rig" })).json();
+    expect(rig.results.length).toBe(2);
+    for (const r of rig.results) {
+      expect(r.content).toContain("[REDACTED]");
+      expect(r.content).not.toContain(key);
+      expect(r.content).not.toContain("b".repeat(30));
+    }
+    const one = await (await post({ session: rig.results[0].sessionName })).json();
+    expect(one.content).toContain("TOKEN=[REDACTED]");
+    expect(one.content).not.toContain(key);
+  });
+
   it("POST /capture with rig targeting includes external_cli targets as explicit failures", async () => {
     seedRig();
     seedExternalCliRig();

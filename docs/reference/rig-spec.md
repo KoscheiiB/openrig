@@ -264,6 +264,19 @@ or absent `ask` is left out of the record, which keeps a seat without asks exact
 Other runtimes, mode settings, arbitrary settings and parenthesized MCP rules are rejected. Shape
 validation does not establish support by every Claude version.
 
+### Credential files are denied by default
+
+A Claude launch whose permissions OpenRig composes (the kernel and team defaults, or a seat's own `claude_permissions`) carries deny rules for the files that hold a person's Claude login: `~/.claude/settings.json`,
+`~/.claude/settings.local.json`, `~/.claude/.credentials.json` and `~/.claude.json`. The file tools are denied by path
+(`Read(~/.claude/settings.json)`), and the shell is denied any command that names the file, whatever reads it and
+however the home folder is spelled (`~`, `$HOME`, `${HOME}` or its full path). A seat that needs one of these files lists
+the identical rule in its own `claude_permissions.allow`, and that default rule is left out for the seat.
+
+These are rules in Claude's permission check, not containment. A seat that runs arbitrary code, changes directory first,
+or uses a `CLAUDE_CONFIG_DIR` elsewhere can still reach the file. A launch with no composed permissions, such as a
+plain floor launch, is unchanged, and a running seat gets the rules at its next launch. Text that looks like a credential (API keys, bearer tokens, private keys) is also masked when a pane is
+captured through `rig capture` or relayed to Slack, as it already is in transcripts.
+
 An OpenRig that reads seat rules but lacks `ask` support (such as 0.7.24) refuses to launch, fork
 or export a seat whose rules include `ask`, and refuses a spec that declares it, naming the key. An
 OpenRig from before seat rules doesn't refuse: it leaves the recorded rules out of its launches

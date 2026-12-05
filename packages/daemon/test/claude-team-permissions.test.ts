@@ -5,7 +5,7 @@ import { mkdtempSync, copyFileSync, rmSync, readFileSync, existsSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK, operationalLaunchArgs } from "../src/adapters/kernel-authority.js";
+import { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK, claudeCredentialDenyRules, operationalLaunchArgs } from "../src/adapters/kernel-authority.js";
 import { shellQuote } from "../src/adapters/shell-quote.js";
 
 const asset = fileURLToPath(new URL("../assets/claude-team-permissions.cjs", import.meta.url));
@@ -77,7 +77,7 @@ describe("Claude kernel inspection permissions", () => {
   it("keeps native kernel allowances when the optional hook is absent", () => {
     vi.mocked(existsSync).mockReturnValueOnce(false);
     expect(JSON.parse(operationalLaunchArgs("claude-code", { kernelAuthority: true })[1]))
-      .toEqual({ permissions: { allow: KERNEL_CLAUDE_ALLOW } });
+      .toEqual({ permissions: { allow: KERNEL_CLAUDE_ALLOW, deny: claudeCredentialDenyRules() } });
   });
 });
 
@@ -192,14 +192,14 @@ describe("Claude team command permissions", () => {
   it("falls back to native lifecycle asks when the launch asset is absent", () => {
     vi.mocked(existsSync).mockReturnValueOnce(false);
     const args = operationalLaunchArgs("claude-code", { teamPermissionDefault: true });
-    expect(JSON.parse(args[1])).toEqual({ permissions: { allow: TEAM_CLAUDE_ALLOW, ask: TEAM_CLAUDE_ASK } });
+    expect(JSON.parse(args[1])).toEqual({ permissions: { allow: TEAM_CLAUDE_ALLOW, ask: TEAM_CLAUDE_ASK, deny: claudeCredentialDenyRules() } });
     expect(operationalLaunchArgs("claude-code", { teamPermissionDefault: true, permissionMode: "plan" })).toEqual([]);
   });
 
   it("executes the launch-provided hook via stdin without changing its input or settings", () => {
     const args = operationalLaunchArgs("claude-code", { teamPermissionDefault: true });
     const settings = JSON.parse(args[1]);
-    expect(settings.permissions).toEqual({ allow: TEAM_CLAUDE_ALLOW });
+    expect(settings.permissions).toEqual({ allow: TEAM_CLAUDE_ALLOW, deny: claudeCredentialDenyRules() });
     const hook = settings.hooks.PreToolUse[0].hooks[0];
     expect(hook).toMatchObject({ type: "command", timeout: 5 });
     for (const [command, expected] of [["rig down --help", "allow"], ["/opt/tools/rig down example", "ask"]]) {

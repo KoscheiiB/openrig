@@ -7,6 +7,7 @@ import { SettingsStore } from "../domain/user-settings/settings-store.js";
 import { shellQuote } from "./shell-quote.js";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
+import os from "node:os";
 import { HOOK_BRIDGE_TIMEOUT_SECONDS } from "../domain/hook-bridge.js";
 
 import { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK, RECEIVING_AGENT_NO_ASK } from "../../assets/claude-permission-policies.cjs";
@@ -79,6 +80,26 @@ function claudeCommandSettings(kind: "kernel" | "team"): string[] {
   })];
 }
 
+/** Files that hold a person's Claude login: the user-level settings (where the long-lived token is commonly kept under
+ *  `env`), their local override, Claude's credential store and its state file. Relative to the home folder. */
+const CLAUDE_CREDENTIAL_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claude/.credentials.json", ".claude.json"];
+
+/**
+ * The deny rules a Claude launch carries by default wherever OpenRig composes its permissions (the kernel and team
+ * defaults, or the seat's own rules), so a seat asked to print one of those files is refused: the file tools by path,
+ * and the shell by any command that names the file, whatever reads it (cat, head, less) and however the home folder is
+ * spelled (`~`, `$HOME`, `${HOME}` or its full path). These are rules, not containment: a seat that runs
+ * arbitrary code, or reaches the file through a changed directory, can still read it. A seat that needs one of the files
+ * lists the same rule in its own `claude_permissions` allow, and that rule is left out.
+ */
+export function claudeCredentialDenyRules(allow: readonly string[] = [], home: string = os.homedir()): string[] {
+  const rules = CLAUDE_CREDENTIAL_FILES.flatMap(file => [
+    `Read(~/${file})`,
+    ...["~", "$HOME", "${HOME}", home].map(prefix => `Bash(*${prefix}/${file}*)`),
+  ]);
+  return rules.filter(rule => !allow.includes(rule));
+}
+
 /** Session flags only; never writes a personal/project permission file. */
 export function operationalLaunchArgs(runtime: string, choice: LaunchChoice): string[] {
   if (runtime === "codex") {
@@ -89,14 +110,15 @@ export function operationalLaunchArgs(runtime: string, choice: LaunchChoice): st
   }
   if (runtime === "claude-code") {
     let args = withHookBridge(withIdleCompactionOff(claudeOperationalArgs(choice), choice.managedCompaction ?? managedCompactionActive()), choice.hookBridge === true);
-    if (choice.claudePermissions !== undefined) {
-      const rules = validateClaudePermissionRules(choice.claudePermissions);
+    const rules = choice.claudePermissions !== undefined ? validateClaudePermissionRules(choice.claudePermissions) : undefined;
+    if (rules !== undefined || claudeSettingsHavePermissions(args)) {
       args = withSettings(args, settings => {
         const permissions = (settings.permissions ?? {}) as { allow?: string[]; ask?: string[]; deny?: string[] };
         // A seat's asks go in Claude's native permissions.ask field, beside any the defaults already list.
         return { ...settings, permissions: { ...permissions,
-          allow: [...(permissions.allow ?? []), ...rules.allow], deny: [...(permissions.deny ?? []), ...rules.deny],
-          ...(rules.ask ? { ask: [...(permissions.ask ?? []), ...rules.ask] } : {}) } };
+          ...(rules ? { allow: [...(permissions.allow ?? []), ...rules.allow] } : {}),
+          deny: [...(permissions.deny ?? []), ...(rules?.deny ?? []), ...claudeCredentialDenyRules(rules?.allow)],
+          ...(rules?.ask ? { ask: [...(permissions.ask ?? []), ...rules.ask] } : {}) } };
       });
     }
     if (choice.statusLine !== undefined) {
@@ -114,6 +136,11 @@ export function operationalLaunchArgs(runtime: string, choice: LaunchChoice): st
 }
 
 /** Rewrites the launch's one --settings value, or adds it. */
+function claudeSettingsHavePermissions(args: string[]): boolean {
+  const at = args.indexOf("--settings");
+  return at >= 0 && (JSON.parse(args[at + 1]!) as { permissions?: unknown }).permissions !== undefined;
+}
+
 function withSettings(args: string[], change: (settings: Record<string, unknown>) => Record<string, unknown>): string[] {
   const at = args.indexOf("--settings");
   const value = JSON.stringify(change(at < 0 ? {} : JSON.parse(args[at + 1]!) as Record<string, unknown>));

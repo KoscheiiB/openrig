@@ -10,7 +10,7 @@ import { ClaudeCodeAdapter } from "../src/adapters/claude-code-adapter.js";
 import { CodexRuntimeAdapter } from "../src/adapters/codex-runtime-adapter.js";
 import { ClaudeResumeAdapter } from "../src/adapters/claude-resume.js";
 import { CodexResumeAdapter } from "../src/adapters/codex-resume.js";
-import { operationalLaunchArgs } from "../src/adapters/kernel-authority.js";
+import { claudeCredentialDenyRules, operationalLaunchArgs } from "../src/adapters/kernel-authority.js";
 import { shellQuote } from "../src/adapters/shell-quote.js";
 import { codexCommandResumeToken } from "../src/domain/native-process-lineage.js";
 import type { NodeBinding, RuntimeAdapter } from "../src/domain/runtime-adapter.js";
@@ -74,7 +74,7 @@ function assertDefault(cmd: string, runtime: string) {
     expect(settings.hooks.PreToolUse).toHaveLength(1);
     expect(settings.hooks.PreToolUse[0].matcher).toBe("Bash");
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toContain("claude-team-permissions.cjs");
-    expect(settings.permissions.deny).toBeUndefined();
+    expect(settings.permissions.deny).toEqual(claudeCredentialDenyRules());
     expect(cmd).toContain("--permission-mode acceptEdits");
   } else {
     expect(cmd, "configured workspace must reach native command").toContain("--add-dir '/configured/work space'");

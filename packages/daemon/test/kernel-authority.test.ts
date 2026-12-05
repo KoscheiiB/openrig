@@ -15,7 +15,7 @@ import { CodexRuntimeAdapter } from "../src/adapters/codex-runtime-adapter.js";
 import { ClaudeResumeAdapter } from "../src/adapters/claude-resume.js";
 import { CodexResumeAdapter } from "../src/adapters/codex-resume.js";
 import { observeClaudePaneProcess } from "../src/domain/native-process-lineage.js";
-import { operationalLaunchArgs } from "../src/adapters/kernel-authority.js";
+import { operationalLaunchArgs, claudeCredentialDenyRules } from "../src/adapters/kernel-authority.js";
 import { shellQuote } from "../src/adapters/shell-quote.js";
 import type { NodeBinding, RuntimeAdapter } from "../src/domain/runtime-adapter.js";
 import type { TmuxAdapter } from "../src/adapters/tmux.js";
@@ -50,7 +50,8 @@ function assertGrant(command: string, runtime: string) {
     expect(command).toContain(args.map(arg => ` ${shellQuote(arg)}`).join(""));
     const settings = JSON.parse(args[1]);
     expect(Object.keys(settings)).toEqual(["permissions", "hooks"]);
-    expect(Object.keys(settings.permissions)).toEqual(["allow"]); // no reset of user ask/deny
+    expect(Object.keys(settings.permissions)).toEqual(["allow", "deny"]); // no reset of user ask
+    expect(settings.permissions.deny).toEqual(claudeCredentialDenyRules());
     expect(settings.permissions.allow).toEqual(expect.arrayContaining([
       "Read(~/**)", "WebFetch", "Bash(claude auth status:*)", "Bash(codex login status:*)",
       "Bash(command -v:*)", "Bash(python3:*)", "Bash(cd:*)", "Bash(sort:*)", "Bash(wc:*)",
@@ -169,5 +170,39 @@ describe("kernel operational launch default", () => {
       expect(await observeClaudePaneProcess({ ...input, listProcesses: async () => [{ ...root, command: command + " --unknown" }] })).toBeNull();
       expect(await observeClaudePaneProcess({ ...input, expectedToken: "other", listProcesses: async () => [{ ...root, command }] })).toBeNull();
     }
+  });
+});
+
+describe("credential deny rules", () => {
+  const settingsOf = (choice: Parameters<typeof operationalLaunchArgs>[1]) => {
+    const args = operationalLaunchArgs("claude-code", choice);
+    return JSON.parse(args[args.indexOf("--settings") + 1]!);
+  };
+  it("covers the user-level settings and credential files for file tools and shell reads, in every home spelling", () => {
+    const rules = claudeCredentialDenyRules([], "/home/seat");
+    for (const file of [".claude/settings.json", ".claude/settings.local.json", ".claude/.credentials.json", ".claude.json"]) {
+      expect(rules).toContain(`Read(~/${file})`);
+      for (const home of ["~", "$HOME", "${HOME}", "/home/seat"]) expect(rules).toContain(`Bash(*${home}/${file}*)`);
+    }
+  });
+  it("is part of every Claude launch that carries composed permissions, with or without the seat's own rules", () => {
+    expect(settingsOf({ teamPermissionDefault: true }).permissions.deny).toEqual(claudeCredentialDenyRules());
+    expect(settingsOf({ kernelAuthority: true }).permissions.deny).toEqual(claudeCredentialDenyRules());
+    expect(settingsOf({ claudePermissions: { allow: ["Read(./x)"], deny: ["Read(../peer/**)"] } }).permissions)
+      .toMatchObject({ allow: ["Read(./x)"], deny: ["Read(../peer/**)", ...claudeCredentialDenyRules(["Read(./x)"])] });
+  });
+  it("leaves out a rule the seat lists in its own allow", () => {
+    const rules = claudeCredentialDenyRules(["Read(~/.claude.json)"]);
+    expect(rules).not.toContain("Read(~/.claude.json)");
+    expect(rules).toContain("Read(~/.claude/settings.json)");
+    expect(settingsOf({ claudePermissions: { allow: ["Read(~/.claude.json)"], deny: [] } }).permissions.deny)
+      .not.toContain("Read(~/.claude.json)");
+  });
+  it("leaves a launch with no composed permissions as it was", () => {
+    expect(operationalLaunchArgs("claude-code", {})).toEqual([]);
+    expect(operationalLaunchArgs("claude-code", { launchPosture: "full_bypass", nonInterruptive: true }).join(" ")).not.toContain("deny");
+  });
+  it("is not added to a Codex launch", () => {
+    expect(operationalLaunchArgs("codex", { kernelAuthority: true }).join(" ")).not.toContain(".credentials.json");
   });
 });

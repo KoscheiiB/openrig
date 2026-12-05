@@ -10,6 +10,7 @@ import type { NodeBinding, ResolvedStartupFile } from "../src/domain/runtime-ada
 import { isAttentionRequiredReadinessCode } from "../src/domain/runtime-adapter.js";
 import type { ProjectionPlan, ProjectionEntry } from "../src/domain/projection-planner.js";
 import type { TmuxAdapter } from "../src/adapters/tmux.js";
+import { claudeCredentialDenyRules } from "../src/adapters/kernel-authority.js";
 import { claudePostureFlag } from "../src/adapters/yolo-mode.js";
 import { resolveReadinessTimeoutMs } from "../src/domain/readiness-timeout.js";
 import { claudeCommandSessionToken } from "../src/domain/native-process-lineage.js";
@@ -73,7 +74,7 @@ it.each(["fresh", "resume", "fork"] as const)("delivers oversized composed Claud
     const command = vi.mocked(tmux.sendText).mock.calls[0]![1];
     const file = /--settings'? '([^']+\.json)'/.exec(command)?.[1];
     expect(file).toBeDefined();
-    expect(JSON.parse(fs.readFileSync(file!, "utf8")).permissions.deny).toEqual(deny);
+    expect(JSON.parse(fs.readFileSync(file!, "utf8")).permissions.deny).toEqual([...deny, ...claudeCredentialDenyRules()]);
     expect(fs.statSync(file!).mode & 0o777).toBe(0o600);
     expect(command).not.toContain(deny[0]);
   } finally { fs.rmSync(stateDir, { recursive: true, force: true }); }

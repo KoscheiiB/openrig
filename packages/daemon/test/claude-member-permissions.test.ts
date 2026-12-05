@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { operationalLaunchArgs, TEAM_CLAUDE_ALLOW } from "../src/adapters/kernel-authority.js";
+import { claudeCredentialDenyRules, operationalLaunchArgs, TEAM_CLAUDE_ALLOW } from "../src/adapters/kernel-authority.js";
 
 const settings = (args: string[]) => {
   expect(args.filter(arg => arg === "--settings")).toHaveLength(1);
@@ -13,8 +13,8 @@ describe("per-member Claude permission rules", () => {
     const second = { ...defaults, claudePermissions: { allow: ["Bash(node lane-b.mjs *)"], deny: ["Read(./lane-a/**)"] } };
     const a = settings(operationalLaunchArgs("claude-code", first));
     const b = settings(operationalLaunchArgs("claude-code", second));
-    expect(a.permissions).toEqual({ allow: [...TEAM_CLAUDE_ALLOW, ...first.claudePermissions.allow], deny: first.claudePermissions.deny });
-    expect(b.permissions).toEqual({ allow: [...TEAM_CLAUDE_ALLOW, ...second.claudePermissions.allow], deny: second.claudePermissions.deny });
+    expect(a.permissions).toEqual({ allow: [...TEAM_CLAUDE_ALLOW, ...first.claudePermissions.allow], deny: [...first.claudePermissions.deny, ...claudeCredentialDenyRules()] });
+    expect(b.permissions).toEqual({ allow: [...TEAM_CLAUDE_ALLOW, ...second.claudePermissions.allow], deny: [...second.claudePermissions.deny, ...claudeCredentialDenyRules()] });
     expect(a.hooks).toEqual(settings(operationalLaunchArgs("claude-code", defaults)).hooks);
     expect(a.idleCompaction).toBe(false);
   });
@@ -26,7 +26,7 @@ describe("per-member Claude permission rules", () => {
     const before = settings(previous), after = settings(updated);
     for (const key of Object.keys(before).filter(key => key !== "permissions")) expect(after[key]).toEqual(before[key]);
     expect(after.permissions.allow).toEqual(before.permissions?.allow ?? []);
-    expect(after.permissions.deny).toEqual(["Read(./private/**)"]);
+    expect(after.permissions.deny).toEqual(["Read(./private/**)", ...claudeCredentialDenyRules()]);
     const withoutSettings = (args: string[]) => args.filter((_, i) => args[i] !== "--settings" && args[i - 1] !== "--settings");
     expect(withoutSettings(updated)).toEqual(withoutSettings(previous));
   });

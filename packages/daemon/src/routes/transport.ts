@@ -15,6 +15,8 @@ import { isBoundTerminalSeat } from "../domain/terminal-seat.js";
 import { physicalSessionName } from "../domain/session-registry.js";
 import { isIssuedConversationAddress } from "../domain/issued-conversation-address.js";
 import { resolvesToLocalHost } from "../domain/hosts/fanout-contract.js";
+import { redactTranscriptContent } from "../domain/transcript-redaction.js";
+import type { CaptureResult } from "../domain/session-transport.js";
 import { captureRemoteSeat, sendToRemoteSeat, type TalkDeps } from "../domain/hosts/remote-talk.js";
 
 /** A registered machine a request names with `host`, other than this one; null for this machine or none. */
@@ -72,6 +74,12 @@ function crossHostUnroutedNotice(seat: string): string {
 // one source of truth with no third definition. wrapPaneEnvelope with an absent
 // sender renders "From: <marker>" as its first line.
 const UNKNOWN_SENDER_MARKER = wrapPaneEnvelope(undefined, "", "").split("\n")[0]!.replace(/^From: /, "");
+
+/** A capture reaches the person or agent that asked for it, so credential-shaped text in the screen is masked as it is
+ *  for transcripts. Only the screen text changes: the input box's spans are offsets into the unmasked screen. */
+function redactedCapture(result: CaptureResult): CaptureResult {
+  return result.content === undefined ? result : { ...result, content: redactTranscriptContent(result.content) };
+}
 
 export function transportRoutes(opts?: { bearerToken?: string | null }): Hono {
   const router = new Hono();
@@ -431,7 +439,7 @@ export function transportRoutes(opts?: { bearerToken?: string | null }): Hono {
       for (const session of resolved.sessions) {
         const result = await transport.capture(session.sessionName, { lines: body.lines, inputBox, inputBoxBudget, promptPane,
           ...(readable ? { readable, readableBudget } : {}) });
-        results.push(result);
+        results.push(redactedCapture(result));
       }
       return c.json({ results });
     }
@@ -441,7 +449,8 @@ export function transportRoutes(opts?: { bearerToken?: string | null }): Hono {
       return c.json({ error: "Provide session, rig, or pod to capture" }, 400);
     }
 
-    const result = await transport.capture(body.session, { lines: body.lines, inputBox, promptPane, ...(readable ? { readable } : {}) });
+    const captured = await transport.capture(body.session, { lines: body.lines, inputBox, promptPane, ...(readable ? { readable } : {}) });
+    const result = redactedCapture(captured);
     if (!result.ok) {
       const statusMap: Record<string, number> = {
         session_missing: 404,
