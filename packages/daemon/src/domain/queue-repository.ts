@@ -1841,7 +1841,7 @@ export class QueueRepository {
           ? true
           : slackSubscriptionFor(person).preset === "every-ask");
       return input.humanIntent === "update"
-        ? { kind: "human-update", level: "NOTICE" }
+        ? { kind: "human-update", level: input.humanAlert === true ? "ALERT" : "NOTICE" }
         : { kind: "human-required", level: posts ? "ALERT" : "RECORD" };
     }
     // A row to a registered shared channel posts there as a notice, whatever its intent: a channel takes correspondence,
@@ -3753,7 +3753,7 @@ export class QueueRepository {
       if (!this.hasHumanQuestionsColumn) throw new QueueRepositoryError("invalid_human_questions", "humanQuestions require the current queue schema; they were not saved.");
       humanQuestions = parsed.questions;
     }
-    this.assertHumanAlert(input.humanAlert, input.destinationSession, input.humanIntent);
+    this.assertHumanAlert(input.humanAlert, input.destinationSession, input.humanIntent, input.replyTo);
     const id = input.qitemId ?? newQitemId();
     // A row queue erasure deleted keeps only its id: a create that reuses it would bring erased work back.
     if (input.qitemId && this.hasErasedIdsTable
@@ -4053,8 +4053,8 @@ export class QueueRepository {
   }
 
   /** humanAlert marks an ask to a person: a person by address or by the registry (a registered person may be addressed as
-   *  their seat), as the classifier reads it, and never an update. */
-  private assertHumanAlert(humanAlert: unknown, destination: string, humanIntent?: QueueCreateInput["humanIntent"]): void {
+   *  their seat), as the classifier reads it. An update takes it only in an earlier item's thread (replyTo). */
+  private assertHumanAlert(humanAlert: unknown, destination: string, humanIntent?: QueueCreateInput["humanIntent"], replyTo?: string | null): void {
     if (humanAlert != null && typeof humanAlert !== "boolean") {
       throw new QueueRepositoryError("invalid_human_notification", "humanAlert is true or false.");
     }
@@ -4062,8 +4062,8 @@ export class QueueRepository {
     if (!this.isPersonAddress(destination)) {
       throw new QueueRepositoryError("invalid_human_notification", "humanAlert marks an ask to a person as alert-worthy: it needs a human destination.");
     }
-    if (humanIntent === "update") {
-      throw new QueueRepositoryError("invalid_human_notification", "humanAlert marks an ask to a person as alert-worthy, and an update isn't an ask: send it without --alert; updates are notices; delivery depends on the person's connector and settings.");
+    if (humanIntent === "update" && replyTo == null) {
+      throw new QueueRepositoryError("invalid_human_notification", "humanAlert marks an ask to a person as alert-worthy, and an update isn't an ask: send it without --alert, or with --reply-to to mention the person in a thread; updates are notices; delivery depends on the person's connector and settings.");
     }
   }
 

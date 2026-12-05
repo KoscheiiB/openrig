@@ -448,6 +448,9 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   // `pastUnreadableQuiet`, a routine ask that would post is decided from the person's other settings, with no mention
   // (quiet hours would have muted one), and `quietUnreadable` says why, for the post to say so. Quiet hours never change
   // an escalation, or an ask that posts nothing. Without it (a relay, which can't show that line) the read throws.
+  // A decision or alert can mention the person; an update can only when it is marked alert-worthy in an earlier item's thread.
+  const alertCapable = (p: OutboundPostPayload): boolean =>
+    p.humanIntent !== "update" || (p.replyTo != null && (p.tags ?? []).includes(HUMAN_ALERT_TAG));
   const decideForPayload = (p: OutboundPostPayload, { pastUnreadableQuiet }: { pastUnreadableQuiet: boolean }):
     (DeliveryDecision & { quietUnreadable?: string }) | null => {
     const local = (p.destinationSession ?? "").split("@")[0] ?? "";
@@ -456,7 +459,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     if (!reg.ok) return null;
     const human = reg.entities.find((e) => e.entityId === local);
     if (!human) return null;
-    const escalation = p.humanIntent !== "update" && isEscalationClass(p.tags);
+    const escalation = alertCapable(p) && isEscalationClass(p.tags);
     let quiet: ReturnType<typeof quietHoldFor>;
     let quietUnreadable: string | undefined;
     try {
@@ -469,7 +472,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     const decision = decideDelivery({
       level: p.ownerNotificationLevel ?? null,
       escalation,
-      alerted: p.humanIntent !== "update" && (p.tags ?? []).includes(HUMAN_ALERT_TAG),
+      alerted: alertCapable(p) && (p.tags ?? []).includes(HUMAN_ALERT_TAG),
       human: {
         entityId: human.entityId,
         deliveryClass: human.prefs.deliveryClass,
@@ -771,7 +774,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
         },
         // S14: posting and interruption are separate threshold dials over one vocabulary.
         resolveMentionUserId: (p) => {
-          if (p.humanIntent === "update") return undefined;
+          if (!alertCapable(p)) return undefined;
           // OPR.0.5.6.1: the engine's decided loudness is the mention rule for
           // registered humans; the dial pair remains only for the null degrade.
           if ((p as { deliveryDigestPost?: boolean }).deliveryDigestPost) return undefined; // notify-class aggregate, never a mention

@@ -113,7 +113,10 @@ whose wait costs now. A sign-in, a credential or an approval that expires needs
 it; a question that can wait for their next look doesn't. An alerted ask stands
 out in Slack (an interrupt with a mention, within their quiet hours and
 availability), and it's the only kind that reaches someone on `urgent-only`.
-An update (`--human-intent update`) posts as before and takes no `--alert`.
+An update (`--human-intent update`) posts as before and takes no `--alert`, except in
+an earlier item's thread: `--human-intent update --alert --reply-to <earlier-qitem-id>`
+posts in that thread and mentions the person, under the same quiet hours and
+availability as any alert. Without `--alert` a threaded update never mentions.
 
 Before asking a **decision**, check whether the person has a mode on with a
 decision room: what they said the team may decide for them meanwhile.

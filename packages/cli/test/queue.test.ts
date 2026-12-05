@@ -1853,6 +1853,17 @@ describe("rig queue CLI", () => {
     });
   });
 
+  describe("--alert with --reply-to: a threaded update that mentions the person", () => {
+    it("sends the alert flag with the thread reference on an update", async () => {
+      const { deps, calls } = makeDeps({ routes: { "POST /api/queue/create": { status: 201, data: { qitemId: "q-threaded-alert-1" } } } });
+      const program = createProgram({ queueDeps: deps });
+      program.exitOverride();
+      await program.parseAsync(["node", "rig", "queue", "create", "--source", "dev@rig", "--destination", "person@external",
+        "--body", "done", "--human-intent", "update", "--reply-to", "q-root", "--alert", "--json"]);
+      expect(calls.find((c) => c.path === "/api/queue/create")!.body).toMatchObject({ humanIntent: "update", replyTo: "q-root", humanAlert: true });
+    });
+  });
+
   describe("OPR.0.4.3.16 — --gate <role> gate-predicate producer", () => {
     it("create --gate guard translates to a gate:guard tag", async () => {
       const { deps, calls } = makeDeps({
