@@ -175,7 +175,12 @@ export async function daemonQueueRows(address: string): ReturnType<HumanRowsLook
         throw new Error("HTTP 200: malformed queue enumeration response");
       }
       const data = res.data;
-      if (data.length < limit) {
+      const truncated = res.headers?.get("X-OpenRig-Truncated");
+      const applied = Number(res.headers?.get("X-OpenRig-Limit"));
+      if (truncated === "1" && applied < limit) {
+        return { ok: false, error: `queue enumeration for ${address} exceeds the daemon's page of ${applied} rows — completeness unproven` };
+      }
+      if (truncated === "0" || (truncated !== "1" && data.length < limit)) {
         return {
           ok: true,
           rows: data.map((r) => ({
