@@ -1,7 +1,10 @@
-// One status card per Slack thread, kept current by editing one message in place. The thread's owner (or a seat it
-// delegated the thread to) sets the card's body; the first body is posted as a reply in the thread, and every later one
-// edits that message with chat.update. The card's message ts is stored with the thread (thread_status_cards), so a
-// restart edits the same message instead of posting another.
+// One status card per Slack thread, kept current by editing one message in place. The first body is posted as a reply in
+// the thread, and every later one edits that message with chat.update. The card's message ts is stored with the thread
+// (thread_status_cards), so a restart edits the same message instead of posting another.
+//
+// Two ways to get a body. By default the thread's owner (or a seat it delegated the thread to) sets it. With status cards
+// on for the connector, OpenRig renders it from the thread's rows instead (status-card-members.ts), the owner adds at most
+// one note line, and the flusher keeps it current as the rows change and moves the root's reaction with the thread's state.
 //
 // Requests only write the latest body to the table. A flush loop owns Slack: it posts or edits a card when its requested
 // body differs from the posted one, at most once per card per interval, so several requests between edits leave one edit
@@ -12,11 +15,14 @@ import type Database from "better-sqlite3";
 import { callWebApi, postChatMessage, type FetchImpl } from "./slack-api.js";
 import { SLACK_SECTION_CAP, escapeSlackText, redactSecrets } from "./message.js";
 import { goneErrors, permanentErrors } from "./settled-asks.js";
-import type { ThreadMapping } from "./thread-seat-map.js";
+import { desiredReaction, renderThreadStatus, taggedThreadRows, threadMembers } from "./status-card-members.js";
+import { ThreadSeatMap, type ThreadMapping } from "./thread-seat-map.js";
 
 const MIN_EDIT_INTERVAL_MS = 5_000;
 const TICK_MS = 2_000;
 const RETRY_AFTER_FAILURE_MS = 60_000;
+const REFRESH_INTERVAL_MS = 5_000;
+const ROOTS_PER_REFRESH = 200;
 const BLOCK_ID = "or-status-card";
 const FIRST_POST_UNCONFIRMED = "first post not confirmed";
 const sending = new Set<string>();
@@ -32,16 +38,20 @@ export interface StatusCard {
   postedAt: string | null;
   nextAttemptAt: string | null;
   lastError: string | null;
+  note: string | null;
+  reaction: string | null;
 }
 
 interface CardRow {
   channel: string; thread_ts: string; conversation_id: string; card_ts: string | null; body: string;
   posted_body: string | null; requested_at: string; posted_at: string | null; next_attempt_at: string | null; last_error: string | null;
+  note: string | null; reaction: string | null;
 }
 
 const project = (r: CardRow): StatusCard => ({
   channel: r.channel, threadTs: r.thread_ts, conversationId: r.conversation_id, cardTs: r.card_ts, body: r.body,
   postedBody: r.posted_body, requestedAt: r.requested_at, postedAt: r.posted_at, nextAttemptAt: r.next_attempt_at, lastError: r.last_error,
+  note: r.note, reaction: r.reaction,
 });
 
 /** What the card shows: the body, redacted and escaped like the rest of what is posted, within one section's cap. */
@@ -76,10 +86,53 @@ export class ThreadStatusCards {
     return { card: this.get(root.channel, root.threadTs)!, changed: true };
   }
 
+  /** Record the seat's note line for a thread whose card OpenRig renders; null removes it. The card's body follows on the next refresh. */
+  setNote(root: ThreadMapping, note: string | null): { card: StatusCard | null; changed: boolean } {
+    const existing = this.get(root.channel, root.threadTs);
+    if ((existing?.note ?? null) === note) return { card: existing, changed: false };
+    this.db.prepare(
+      `INSERT INTO thread_status_cards (channel, thread_ts, conversation_id, body, requested_at, note) VALUES (?, ?, ?, '', ?, ?)
+       ON CONFLICT(channel, thread_ts) DO UPDATE SET note = excluded.note`,
+    ).run(root.channel, root.threadTs, root.conversationId, this.now().toISOString(), note);
+    return { card: this.get(root.channel, root.threadTs)!, changed: true };
+  }
+
+  /** Record the body OpenRig rendered for the thread; a body the card already shows changes nothing. */
+  requestRendered(root: ThreadMapping, body: string): StatusCard {
+    const existing = this.get(root.channel, root.threadTs);
+    if (existing?.body === body) return existing;
+    this.db.prepare(
+      `INSERT INTO thread_status_cards (channel, thread_ts, conversation_id, body, requested_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(channel, thread_ts) DO UPDATE SET body = excluded.body, requested_at = excluded.requested_at`,
+    ).run(root.channel, root.threadTs, root.conversationId, body, this.now().toISOString());
+    return this.get(root.channel, root.threadTs)!;
+  }
+
+  /** The open threads that have rows to show or a card already, plus those named by a `thread:` tag. */
+  autoRoots(tagged: Map<string, string[]>): ThreadMapping[] {
+    const map = new ThreadSeatMap(this.db);
+    const rows = this.db.prepare(
+      `SELECT t.channel, t.thread_ts FROM thread_seat_map t WHERE t.state = 'open' AND (
+         EXISTS (SELECT 1 FROM queue_items q WHERE q.reply_to = t.conversation_id)
+         OR EXISTS (SELECT 1 FROM thread_status_cards c WHERE c.channel = t.channel AND c.thread_ts = t.thread_ts))
+       ORDER BY CAST(t.thread_ts AS REAL) DESC LIMIT ?`,
+    ).all(ROOTS_PER_REFRESH) as Array<{ channel: string; thread_ts: string }>;
+    const roots = new Map<string, ThreadMapping>();
+    for (const row of rows) {
+      const root = map.resolveByThread(row.thread_ts, row.channel);
+      if (root) roots.set(`${root.channel}:${root.threadTs}`, root);
+    }
+    for (const id of tagged.keys()) {
+      const root = map.resolveByConversation(id);
+      if (root && root.state === "open") roots.set(`${root.channel}:${root.threadTs}`, root);
+    }
+    return [...roots.values()];
+  }
+
   /** Cards whose requested body is not yet the posted one and whose thread is still open, oldest request first. */
   owed(): StatusCard[] {
     const rows = this.db.prepare(
-      `SELECT * FROM thread_status_cards c WHERE (posted_body IS NULL OR posted_body != body)
+      `SELECT * FROM thread_status_cards c WHERE body != '' AND (posted_body IS NULL OR posted_body != body)
          AND NOT EXISTS (SELECT 1 FROM thread_seat_map t WHERE t.channel = c.channel AND t.thread_ts = c.thread_ts AND t.state = 'closed')
        ORDER BY requested_at`,
     ).all() as CardRow[];
@@ -93,11 +146,16 @@ export interface StatusCardFlusherOpts {
   fetchImpl?: FetchImpl;
   log: (message: string) => void;
   now?: () => Date;
+  /** Status cards are on: OpenRig renders each thread's card from its rows and keeps the root's reaction current. */
+  auto?: boolean;
 }
 
 export class StatusCardFlusher {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
+  private lastRefreshAt = 0;
+  private reactionsUnavailable = false;
+  private readonly reactionRetryAt = new Map<string, number>();
   private readonly cards: ThreadStatusCards;
   private readonly now: () => Date;
   constructor(private readonly opts: StatusCardFlusherOpts) {
@@ -123,6 +181,10 @@ export class StatusCardFlusher {
     this.running = true;
     let sent = 0;
     try {
+      if (this.opts.auto && this.now().getTime() - this.lastRefreshAt >= REFRESH_INTERVAL_MS) {
+        this.lastRefreshAt = this.now().getTime();
+        await this.refresh();
+      }
       for (const card of this.cards.owed()) {
         const now = this.now().getTime();
         if (card.nextAttemptAt && Date.parse(card.nextAttemptAt) > now) continue;
@@ -140,6 +202,47 @@ export class StatusCardFlusher {
       this.running = false;
     }
     return sent;
+  }
+
+  /** Renders every thread that has rows to show, and moves each root's reaction to match. */
+  private async refresh(): Promise<void> {
+    const tagged = taggedThreadRows(this.opts.db);
+    for (const root of this.cards.autoRoots(tagged)) {
+      const members = threadMembers(this.opts.db, root, tagged.get(root.conversationId));
+      const card = this.cards.requestRendered(root, renderThreadStatus(members, this.cards.get(root.channel, root.threadTs)?.note ?? null));
+      await this.swapReaction(card, desiredReaction(members));
+    }
+  }
+
+  /** Puts `wanted` on the root message in place of the reaction there. A workspace whose app lacks the reactions scope is left
+   *  without reactions for the rest of the run; any other refusal is tried again after a minute. */
+  private async swapReaction(card: StatusCard, wanted: string | null): Promise<void> {
+    const key = `${card.channel}:${card.threadTs}`;
+    if (this.reactionsUnavailable || card.reaction === wanted) return;
+    if ((this.reactionRetryAt.get(key) ?? 0) > this.now().getTime()) return;
+    const target = { channel: card.channel, timestamp: card.threadTs };
+    const apply = async (): Promise<string | null> => {
+      if (card.reaction) {
+        const removed = await callWebApi("reactions.remove", this.opts.token, { ...target, name: card.reaction }, this.opts.fetchImpl);
+        if (!removed.ok && removed.error !== "no_reaction") return removed.error ?? "reaction not removed";
+      }
+      if (wanted) {
+        const added = await callWebApi("reactions.add", this.opts.token, { ...target, name: wanted }, this.opts.fetchImpl);
+        if (!added.ok && added.error !== "already_reacted") return added.error ?? "reaction not added";
+      }
+      return null;
+    };
+    const error = await apply();
+    if (error === null) {
+      this.opts.db.prepare("UPDATE thread_status_cards SET reaction = ? WHERE channel = ? AND thread_ts = ?").run(wanted, card.channel, card.threadTs);
+      this.reactionRetryAt.delete(key);
+    } else if (error === "missing_scope") {
+      this.reactionsUnavailable = true;
+      this.opts.log("status card reactions skipped: the Slack app has no reactions:write scope");
+    } else {
+      this.reactionRetryAt.set(key, this.now().getTime() + RETRY_AFTER_FAILURE_MS);
+      this.opts.log(`status card reaction for ${card.conversationId} not changed: ${error}`);
+    }
   }
 
   /** The card an earlier first post may have left in the thread: its message ts, null when there is none, undefined when the

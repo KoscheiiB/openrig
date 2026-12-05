@@ -2481,15 +2481,21 @@ For a new cross-host transfer, prefer rig queue handoff --host <registered-host>
 
   cmd
     .command("status-card <qitemId>")
-    .description("Keep one status card per Slack thread, edited in place. Name the row that owns the thread (or an update that posted into it). The first call posts the card as a reply in the thread; later calls edit that message, never post another. Edits are spaced a few seconds apart per card and several updates in between leave only the last body. Only the thread's owner, or a seat it delegated the thread to, can set the card.")
-    .option("--body <text>", "The card text")
+    .description("Keep one status card per Slack thread, edited in place. Name the row that owns the thread (or an update that posted into it). The first call posts the card as a reply in the thread; later calls edit that message, never post another. Edits are spaced a few seconds apart per card and several updates in between leave only the last body. With status cards on for the rig (rig slack setup --status-cards on), OpenRig writes the card itself from the thread's rows (the root, rows that reply to it, rows tagged thread:<root row id>), keeps it current and marks the root message with a reaction while the thread waits on the person or is done; --body then sets one note line on that card and --clear removes it. Only the thread's owner, or a seat it delegated the thread to, can set the card.")
+    .option("--body <text>", "The card text (with status cards on: the note line)")
     .option("--body-file <path>", "Read the card text from a file; - reads stdin")
+    .option("--clear", "Remove the note line (status cards on)")
     .option("--json", "JSON output for agents")
-    .action(async (qitemId: string, opts: { body?: string; bodyFile?: string; json?: boolean }) => {
+    .action(async (qitemId: string, opts: { body?: string; bodyFile?: string; clear?: boolean; json?: boolean }) => {
       if (!requireSeatSession("actor")) return;
-      let body: string;
+      if (opts.clear && (opts.body !== undefined || opts.bodyFile !== undefined)) {
+        console.error("--clear removes the note and takes no --body or --body-file; nothing was sent.");
+        process.exitCode = 1;
+        return;
+      }
+      let payload: { qitemId: string; body?: string; clear?: true };
       try {
-        body = await resolveQueueBody({ body: opts.body, bodyFile: opts.bodyFile });
+        payload = opts.clear ? { qitemId, clear: true } : { qitemId, body: await resolveQueueBody({ body: opts.body, bodyFile: opts.bodyFile }) };
       } catch (err) {
         emitBodyResolveError(err as Error & { fact?: string; consequence?: string; action?: string }, opts.json ?? false);
         return;
@@ -2497,7 +2503,7 @@ For a new cross-host transfer, prefer rig queue handoff --host <registered-host>
       const deps = getDeps();
       await withClient(deps, async (client) => {
         const res = await client.post<{ qitemId?: string; state?: string; cardTs?: string | null }>(
-          "/api/queue/status-card", { qitemId, body });
+          "/api/queue/status-card", payload);
         if (res.status >= 400 || opts.json) return printResult(opts.json ?? false, res.data, res.status);
         console.log(`Status card of ${res.data.qitemId}: ${res.data.state}`);
       });

@@ -1448,7 +1448,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     starts.push(() => settlement.start());
     stops.push(() => settlement.stop());
   }
-  const statusCards = outboundReady ? new StatusCardFlusher({ db: opts.queueRepo.db, token: bot!, fetchImpl: opts.fetchImpl, log }) : null;
+  const statusCards = outboundReady ? new StatusCardFlusher({ db: opts.queueRepo.db, token: bot!, fetchImpl: opts.fetchImpl, log, auto: cfg.statusCards === "on" }) : null;
   if (statusCards) {
     starts.push(() => statusCards.start());
     stops.push(() => statusCards.stop());

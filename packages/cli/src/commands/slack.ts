@@ -207,6 +207,7 @@ export function slackCommand(deps: SlackDeps = {}): Command {
     .option("--required-scopes <csv>", "comma-separated bot scopes to require at verify time")
     .option("--reactions <mode>", "what a person's emoji reaction on an OpenRig post does: route (default) makes a row for the seat that asked; off ignores reactions, so an acknowledging emoji costs no agent turn")
     .option("--unfurl <mode>", "link and media previews on human-row posts: off (default) or on; takes effect when the connector rewires")
+    .option("--status-cards <mode>", "one status card per Slack thread that OpenRig writes from the thread's rows and keeps current: off (default) or on; the thread's seat then adds one note line with rig queue status-card. Marks the root message with a reaction, which needs the reactions:write scope and is skipped without it")
     .option("--human-reminders <schedule>", "remind a person of an ask still waiting at these waits after the post, such as 1h,3h,8h (then no more), or off; threaded under the original post, never in quiet hours; a row's --remind overrides it", reminderScheduleArg)
     .option("--reason <reason>", "Reason recorded with the configuration change", "configure human delivery")
     .option("--actor <actor>", "Named operator when outside a managed seat")
@@ -224,6 +225,7 @@ export function slackCommand(deps: SlackDeps = {}): Command {
         requiredScopes: opts.requiredScopes ? String(opts.requiredScopes).split(",").map((s: string) => s.trim()).filter(Boolean) : cur.requiredScopes,
         ...(opts.reactions !== undefined ? { reactions: opts.reactions } : {}),
         ...(opts.unfurl !== undefined ? { unfurl: opts.unfurl } : {}),
+        ...(opts.statusCards !== undefined ? { statusCards: opts.statusCards } : {}),
       };
       if (opts.humanReminders !== undefined) {
         const steps = opts.humanReminders === "off" ? null : parseReminderSchedule(opts.humanReminders);

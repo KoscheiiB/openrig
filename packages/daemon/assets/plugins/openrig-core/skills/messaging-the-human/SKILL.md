@@ -196,6 +196,15 @@ message, a few seconds apart, and only the last body sent in between shows. The
 thread's owner and a seat it delegated the thread to can set it; `rig queue show`
 on the row reports the card.
 
+When the person's rig has status cards on (`rig slack setup --status-cards on`), OpenRig
+writes the card itself from the thread's rows (the root, rows that reply to it, rows
+tagged `thread:<root row id>`) and keeps it current as they change. Then
+`rig queue status-card <row> --body "<one line>"` sets a single note line on that card
+and `--clear` removes it; it does not replace the card. The root message also carries a
+reaction while a row waits on the person (a raised hand) and once every row is done (a
+check mark); without the `reactions:write` scope the reaction is skipped and the card
+still updates.
+
 For unsolicited status updates, send a person what changed, not your standing
 state. After the first notice, check what you last sent them about that work:
 if nothing changed, send nothing, however many times you wake; if something did,

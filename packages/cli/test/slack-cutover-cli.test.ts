@@ -135,6 +135,18 @@ describe("S10 CLI cutover — config surfaces survive on the daemon-homed module
     expect(logs.join("\n")).toContain("on");
   });
 
+  it("saves and reports the status card choice", async () => {
+    const home = mkdtempSync(join(tmpdir(), "slack-status-cards-"));
+    homes.push(home);
+    const logs: string[] = [];
+    const deps: SlackDeps = { home, log: message => logs.push(message), clientFactory: () => ({ get: async () => { throw new Error("offline"); } }) };
+    await run(slackCommand(deps), ["setup", "--status-cards", "on"]);
+    expect(JSON.parse(readFileSync(join(home, "slack-connector.json"), "utf8")).statusCards).toBe("on");
+    logs.length = 0;
+    await run(slackCommand(deps), ["status"]);
+    expect(logs.join("\n")).toContain("status cards");
+  });
+
   it("saves, shows and clears the human reminder schedule, and refuses one it can't read", async () => {
     const home = mkdtempSync(join(tmpdir(), "slack-reminders-"));
     homes.push(home);

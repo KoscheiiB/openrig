@@ -53,6 +53,17 @@ describe("rig queue status-card", () => {
     expect(out).toEqual(["Status card of qitem-1: post-queued"]);
   });
 
+  it("sends clear to remove the note, and refuses clear with a body", async () => {
+    const { deps, posts } = makeDeps({ status: 200, data: { qitemId: "qitem-1", state: "note-cleared" } });
+    await run(deps, "qitem-1", "--clear");
+    expect(posts).toEqual([{ path: "/api/queue/status-card", body: { qitemId: "qitem-1", clear: true } }]);
+    expect(out).toEqual(["Status card of qitem-1: note-cleared"]);
+    posts.length = 0;
+    await run(deps, "qitem-1", "--clear", "--body", "x");
+    expect(posts).toEqual([]);
+    expect(process.exitCode).toBe(1);
+  });
+
   it("sends nothing when no body is given", async () => {
     const { deps, posts } = makeDeps({ status: 200, data: {} });
     await run(deps, "qitem-1");

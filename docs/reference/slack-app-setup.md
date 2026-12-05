@@ -248,7 +248,14 @@ channels the bot token can see, with their ids ([Writing a daemon client](daemon
   `rig queue thread delegate <row> --to <seat>` and take that back with
   `rig queue thread undelegate <row> --from <seat>`; replies the person types still reach the owner.
   `rig queue status-card <row> --body-file <file>` keeps one status message in the thread, posted once
-  and edited in place afterwards.
+  and edited in place afterwards. With `rig slack setup --status-cards on` (off by default) OpenRig writes
+  that message itself from the thread's rows: the root row, rows that reply to it, and rows tagged
+  `thread:<root row id>`. It refreshes the message when a row changes (at most one edit every few seconds
+  per card), `rig queue status-card <row> --body <text>` then sets one note line on it and `--clear`
+  removes the line, and the root message carries a raised-hand reaction while a row waits on the person
+  and a check mark once every row is done. Reactions need the `reactions:write` bot scope, which the
+  default manifest does not request: add it under **OAuth & Permissions** and reinstall the app to get them.
+  Without it the reactions are skipped, with one line in the daemon log, and the card still updates.
 - **Changing the map.** A change applies to new posts. A post already in flight (one being
   retried after a failure or an unconfirmed send) finishes in the channel and thread it started
   in, and its retry checks that channel first so it is not posted twice. This includes adding

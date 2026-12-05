@@ -68,6 +68,7 @@ import { REMIND_TAG_PREFIX } from "../domain/gateway/slack/human-reminder-schedu
 import type { WatchdogJobsRepository } from "../domain/watchdog-jobs-repository.js";
 import { reconcileHumanReminderJob, reminderSummary } from "../domain/policies/human-reminder.js";
 import { ThreadStatusCards } from "../domain/gateway/slack/status-cards.js";
+import { loadConfig as loadSlackConfig } from "../domain/gateway/slack/config.js";
 import { feedPerspective } from "../domain/feed-perspective.js";
 import { waitForQueueItem } from "../domain/queue-read-wait.js";
 import { exemptSlowOpRequest } from "../domain/slow-op-recorder.js";
@@ -297,6 +298,10 @@ export function queueRoutes(): Hono {
 
   function getRepo(c: { get: (key: string) => unknown }): QueueRepository {
     return c.get("queueRepo" as never) as QueueRepository;
+  }
+  function statusCardsOn(): boolean {
+    try { return loadSlackConfig(getOpenRigHome()).statusCards === "on"; }
+    catch { return false; }
   }
   /** A row that carries a `remind:` tag needs the reminder job registered; a failure to register it never fails the write. */
   function armReminderJob(c: Context, tags: readonly string[] | null | undefined): void {
@@ -2115,15 +2120,22 @@ export function queueRoutes(): Hono {
       seat: result.delegation.seat, alreadyRevoked: result.alreadyRevoked });
   });
 
-  // POST /status-card — set the body of a Slack thread's status card ({ qitemId, body }). The gateway posts the card the
-  // first time and edits that message afterwards; this only records the latest body. The caller must own the thread or hold
-  // a delegation for it.
+  // POST /status-card — the thread's status card. With status cards off for the connector, set the card's body ({ qitemId,
+  // body }): the gateway posts the card the first time and edits that message afterwards; this only records the latest body.
+  // With them on, OpenRig renders the card from the thread's rows and this sets (body) or removes (clear) the one note line
+  // the seat adds. The caller must own the thread or hold a delegation for it.
   app.post("/status-card", async (c) => {
-    const body = await c.req.json<{ qitemId?: unknown; body?: unknown; actorSession?: string }>().catch(() => ({} as never));
+    const body = await c.req.json<{ qitemId?: unknown; body?: unknown; clear?: unknown; actorSession?: string }>().catch(() => ({} as never));
     const identity = requireSenderIdentity(c, { verb: "queue status-card", bodyClaim: body.actorSession });
     if (!identity.ok) return identity.response;
-    if (typeof body.qitemId !== "string" || !body.qitemId || typeof body.body !== "string" || body.body.trim() === "") {
-      return c.json({ error: "status_card_invalid", message: "qitemId and a non-empty body are required; nothing was written" }, 400);
+    const clear = body.clear === true;
+    const text = typeof body.body === "string" ? body.body : null;
+    if (typeof body.qitemId !== "string" || !body.qitemId || clear === (text !== null) || (text !== null && text.trim() === "")) {
+      return c.json({ error: "status_card_invalid", message: "qitemId and either a non-empty body or clear are required; nothing was written" }, 400);
+    }
+    const auto = statusCardsOn();
+    if (clear && !auto) {
+      return c.json({ error: "status_cards_off", message: "Status cards are off, so there is no note to clear; turn them on with rig slack setup --status-cards on" }, 409);
     }
     const repo = getRepo(c);
     const root = rootForRow(repo, new ThreadSeatMap(repo.db), body.qitemId);
@@ -2132,9 +2144,14 @@ export function queueRoutes(): Hono {
     if (root.seat !== identity.session && !isThreadDelegate(repo, root, identity.session)) {
       return c.json({ error: "not_thread_owner", message: `Only the seat that owns the thread (${root.seat}) or a seat it delegated can set its status card` }, 403);
     }
-    const { card, changed } = new ThreadStatusCards(repo.db).request(root, body.body);
-    return c.json({ qitemId: root.conversationId, threadTs: root.threadTs, channel: root.channel, cardTs: card.cardTs,
-      state: !changed ? "unchanged" : card.cardTs ? "edit-queued" : "post-queued" });
+    const cards = new ThreadStatusCards(repo.db);
+    const reply = { qitemId: root.conversationId, threadTs: root.threadTs, channel: root.channel };
+    if (auto) {
+      const { card, changed } = cards.setNote(root, clear ? null : text!.trim());
+      return c.json({ ...reply, cardTs: card?.cardTs ?? null, state: !changed ? "unchanged" : clear ? "note-cleared" : "note-set" });
+    }
+    const { card, changed } = cards.request(root, text!);
+    return c.json({ ...reply, cardTs: card.cardTs, state: !changed ? "unchanged" : card.cardTs ? "edit-queued" : "post-queued" });
   });
 
   // POST /:qitemId/clear-timer — #1933 follow-up: clear a held row's own park-generated timer while the row stays held.
@@ -3013,7 +3030,8 @@ export function queueRoutes(): Hono {
       ...(threadDelegates.length > 0 ? { threadDelegates } : {}),
       ...(humanReminders ? { humanReminders } : {}),
       ...(statusCard ? { statusCard: { cardTs: statusCard.cardTs, requestedAt: statusCard.requestedAt, postedAt: statusCard.postedAt,
-        pending: statusCard.postedBody !== statusCard.body, lastError: statusCard.lastError } } : {}),
+        pending: statusCard.postedBody !== statusCard.body, lastError: statusCard.lastError,
+        ...(statusCard.note ? { note: statusCard.note } : {}), ...(statusCard.reaction ? { reaction: statusCard.reaction } : {}) } } : {}),
       ...(elsewhere ? { advisories: [{ code: "qitem_id_reassigned", message: `This row is other work here. ${sender}'s item ${qitemId} ${where}.` }], senderLocalQitemId: elsewhere } : {}),
       ...(ambiguous ? { advisories: [{ code: "sender_item_ambiguous", message: `${sender} has two items under ${qitemId} here (a local create and a relayed one): ${ambiguous.join(" and ")}. This row may be either; read each by its id.` }], senderLocalQitemIds: ambiguous } : {}),
       ...(transfer ? { transfer } : {}),
