@@ -101,9 +101,9 @@ export interface CredentialLocations {
   tokenFiles?: readonly string[];
 }
 
-/** The places a launch's seat keeps its own login files: its config folder and the token files it was given, when it has them. */
-export function seatCredentialLocations(configDir: string | null | undefined, ...tokenFiles: Array<string | undefined>): CredentialLocations {
-  return { ...(configDir ? { configDir } : {}), tokenFiles: tokenFiles.filter((file): file is string => !!file) };
+/** The places a launch's seat keeps its own login files: its config folder, the token file it was given and its HOME, when it has them. */
+export function seatCredentialLocations(configDir: string | null | undefined, tokenFile?: string, home?: string): CredentialLocations {
+  return { ...(configDir ? { configDir } : {}), ...(home ? { home } : {}), tokenFiles: tokenFile ? [tokenFile] : [] };
 }
 
 /**

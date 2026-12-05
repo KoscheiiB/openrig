@@ -568,8 +568,9 @@ export class ClaudeCodeAdapter implements RuntimeAdapter {
     const restoreContext = (nativeSessionId: string) => ({
       openrigHome: this.stateDir, session: opts.name, cwd: binding.cwd, nativeSessionId, ...(this.restoreReadPolicy?.() ?? {}),
     });
-    const credentialLocations = seatCredentialLocations(managed?.configDir ?? binding.claudeLaunch?.configDir ?? (typeof accountHome === "string" ? accountHome : undefined),
-      managed?.seatToken?.ref.tokenFile ?? seatToken?.ref.tokenFile);
+    const declaredEnv = this.claudeManagedLaunch?.seatEnvLocations?.(binding.nodeId);
+    const credentialLocations = seatCredentialLocations(managed?.configDir ?? binding.claudeLaunch?.configDir ?? (typeof accountHome === "string" ? accountHome : undefined) ?? declaredEnv?.configDir,
+      managed?.seatToken?.ref.tokenFile ?? seatToken?.ref.tokenFile, declaredEnv?.home);
     const permissionArgs = (nativeSessionId: string) => withManagedRestoreReads(operationalLaunchArgs(this.runtime, { ...binding, hookBridge, credentialLocations }),
       restoreContext(nativeSessionId));
     const permissionArg = (args: string[]) => posture + args.map(arg => ` ${shellQuote(arg)}`).join("");

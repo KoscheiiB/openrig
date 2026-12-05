@@ -13,7 +13,7 @@ import { parseClaudePermissionModes } from "./permission-drift.js";
 import { validateNativePermissionSelection } from "./native-permission-selection.js";
 import { seatLaunchAdditionsForLaunch } from "./seat-launch-additions.js";
 import { NO_SESSION_BUS } from "./seat-runtime-dir.js";
-import { ACCOUNT_HOME_PROVIDER_ENV, seatAccountHome, effectiveRuntimeHome } from "./seat-runtime-home.js";
+import { ACCOUNT_HOME_PROVIDER_ENV, seatAccountHome, effectiveRuntimeHome, seatRuntimeHome, seatDeclaredHomeDir } from "./seat-runtime-home.js";
 import { claudeSeatTokenAbortedNotice, claudeSeatTokenFallbackNotice, claudeSeatTokenFileProblem, claudeSeatTokenOutrankedNotice, claudeSeatTokenStartProblem, claudeSeatTokenStep,
   claudeSeatTokenUnknownNotice, readClaudeSeatTokenRecord, readClaudeSeatTokenRef, type ClaudeSeatTokenRef } from "./claude-seat-token.js";
 import { launchResultRoot, newLaunchAttempt, type LaunchAttempt } from "./community-harness-launch-result.js";
@@ -285,6 +285,13 @@ export class ClaudeManagedLaunch {
   /** The native account-home mode, which excludes inherited provider credentials. */
   accountHome(nodeId: string): string | undefined {
     return seatAccountHome(this.db, nodeId, "claude-code");
+  }
+
+  /** The HOME and Claude config folder a seat's own `env:` declares (absolute paths only), for its credential deny rules. */
+  seatEnvLocations(nodeId: string): { home?: string; configDir?: string } {
+    const home = seatDeclaredHomeDir(this.db, nodeId);
+    const configDir = seatRuntimeHome(this.db, nodeId, "claude-code", true).home;
+    return { ...(home ? { home } : {}), ...(configDir ? { configDir } : {}) };
   }
 
   /** The config dir a seat's Claude selects: its own home from its member or rig `env:`, else the daemon's. */

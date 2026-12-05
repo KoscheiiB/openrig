@@ -131,10 +131,11 @@ export class ClaudeResumeAdapter {
     const requiresApiKey = seatToken?.ref.kind === "api-key";
     const tokenWarnings: string[] = [...(managed?.warnings ?? seatToken?.warnings ?? [])];
     if (seatToken) tokenWarnings.push(...(await this.options.claudeManagedLaunch?.tokenPrecedenceWarnings?.(nodeId!, seatToken.ref) ?? []));
+    const declaredEnv = nodeId ? this.options.claudeManagedLaunch?.seatEnvLocations?.(nodeId) : undefined;
     const choice = { claudePermissions, claudeAutoMode, kernelAuthority, teamPermissionDefault, nonInterruptive, launchPosture: resolvedPosture, permissionMode: selectedPermissionMode,
       // The version gate reads the Claude this resume runs, not PATH's.
       hookBridge: nodeId ? (await this.options.hookBridgeLaunch?.(nodeId, executable ?? undefined)) === true : false,
-      credentialLocations: seatCredentialLocations(managed?.configDir ?? continuation?.configDir, managed?.seatToken?.ref.tokenFile ?? seatToken?.ref.tokenFile) };
+      credentialLocations: seatCredentialLocations(managed?.configDir ?? continuation?.configDir ?? declaredEnv?.configDir, managed?.seatToken?.ref.tokenFile ?? seatToken?.ref.tokenFile, declaredEnv?.home) };
     const posture = claudePostureFlag(process.env, resolvedPosture, selectedPermissionMode);
     const autoMode = claudeAutoModeForLaunch(claudeAutoMode);
     if (autoMode.warning) tokenWarnings.push(autoMode.warning);

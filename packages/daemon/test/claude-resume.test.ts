@@ -74,6 +74,19 @@ describe("ClaudeResumeAdapter", () => {
     expect(settings.permissions.deny).toContain("Read(//accounts/work/.credentials.json)");
   });
 
+  it("a restored seat's own HOME and config folder from its env join the credential deny rules", async () => {
+    const tmux = mockTmux();
+    const claudeManagedLaunch = { seatEnvLocations: () => ({ home: "/homes/seat", configDir: "/env/claude" }) } as never;
+    const adapter = new ClaudeResumeAdapter(tmux, { openrigHome: os.tmpdir(), maxWaitMs: 1, sleep: async () => {}, claudeManagedLaunch });
+    const args: Parameters<ClaudeResumeAdapter["resume"]> = ["seat@rig", "claude_id", "previous", "/repo"];
+    args[7] = "node-1";
+    args[14] = { deny: ["Read(./x)"] };
+    await adapter.resume(...args);
+    const settings = JSON.parse(/'--settings' '([^']+)'/.exec(vi.mocked(tmux.sendText).mock.calls[0]![1])![1]!);
+    expect(settings.permissions.deny).toContain("Bash(*/homes/seat/.claude/settings.json*)");
+    expect(settings.permissions.deny).toContain("Read(//env/claude/.credentials.json)");
+  });
+
   it("checks the captured settings actually sent by a provider restore", async () => {
     const tmux = mockTmux();
     const openrigHome = fs.mkdtempSync(path.join(os.tmpdir(), "claude-settings-"));

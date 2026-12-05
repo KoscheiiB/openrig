@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
+import os from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { createFullTestDb } from "./helpers/test-app.js";
@@ -196,6 +197,11 @@ describe("credential deny rules", () => {
     expect(rules).toContain("Read(//tokens/work.token)");
     expect(rules).toContain("Bash(*/tokens/work.token*)");
     expect(rules).toHaveLength(28 + 8 + 2);
+  });
+  it("names a seat's own HOME spelling when it has one", () => {
+    const rules = claudeCredentialDenyRules([], seatCredentialLocations(undefined, undefined, "/homes/seat"));
+    expect(rules).toContain("Bash(*/homes/seat/.claude/settings.json*)");
+    expect(rules).not.toContain(`Bash(*${os.homedir()}/.claude/settings.json*)`);
   });
   it("adds nothing for a config folder that is the default one", () => {
     const rules = claudeCredentialDenyRules([], { ...seatCredentialLocations("/home/seat/.claude"), home: "/home/seat" });

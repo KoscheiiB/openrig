@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
-import { claudeConfigRootFor, declaredRuntimeHomes, effectiveRuntimeHome, seatAccountHome, seatRuntimeHome, withoutRuntimeHomes, withoutIgnoredRuntimeHomes } from "../src/domain/seat-runtime-home.js";
+import { claudeConfigRootFor, declaredRuntimeHomes, effectiveRuntimeHome, seatAccountHome, seatDeclaredHomeDir, seatRuntimeHome, withoutRuntimeHomes, withoutIgnoredRuntimeHomes } from "../src/domain/seat-runtime-home.js";
 
 // A seat's own runtime home comes from its stored `env:`: the member's value, else the rig's.
 const open: Database.Database[] = [];
@@ -15,6 +15,16 @@ function db(rows: { rig?: object; members: Record<string, object | undefined> })
   }
   return d;
 }
+
+describe("seatDeclaredHomeDir", () => {
+  it("takes the member's HOME over the rig's, and ignores a value that is not an absolute path", () => {
+    const d = db({ rig: { HOME: "/homes/rig" }, members: { a: { HOME: "/homes/a" }, b: undefined, c: { HOME: "relative" } } });
+    expect(seatDeclaredHomeDir(d, "a")).toBe("/homes/a");
+    expect(seatDeclaredHomeDir(d, "b")).toBe("/homes/rig");
+    expect(seatDeclaredHomeDir(d, "c")).toBeUndefined();
+    expect(seatDeclaredHomeDir(d, undefined)).toBeUndefined();
+  });
+});
 
 describe("seatRuntimeHome", () => {
   it("does not fall back to daemon credentials when the stored account selection cannot be read", () => {
