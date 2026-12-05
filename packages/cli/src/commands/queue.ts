@@ -2463,6 +2463,22 @@ For a new cross-host transfer, prefer rig queue handoff --host <registered-host>
       });
     });
 
+  thread
+    .command("undelegate <qitemId>")
+    .description("Take back a thread delegation. Name the row that owns the thread (or an update that posted into it). Only the seat that owns the thread can revoke it; the seat can no longer post updates into the thread, and the revocation is recorded on the row's history. A seat that holds no delegation is already revoked.")
+    .requiredOption("--from <seat>", "The seat to take the delegation from, such as name@rig")
+    .option("--json", "JSON output for agents")
+    .action(async (qitemId: string, opts: { from: string; json?: boolean }) => {
+      if (!requireSeatSession("actor")) return;
+      const deps = getDeps();
+      await withClient(deps, async (client) => {
+        const res = await client.post<{ qitemId?: string; seat?: string; alreadyRevoked?: boolean }>(
+          "/api/queue/thread/undelegate", { qitemId, from: opts.from });
+        if (res.status >= 400 || opts.json) return printResult(opts.json ?? false, res.data, res.status);
+        console.log(`${res.data.alreadyRevoked ? "Already revoked" : "Revoked"}: ${res.data.seat} may no longer post updates into the thread of ${res.data.qitemId}`);
+      });
+    });
+
   cmd
     .command("status-card <qitemId>")
     .description("Keep one status card per Slack thread, edited in place. Name the row that owns the thread (or an update that posted into it). The first call posts the card as a reply in the thread; later calls edit that message, never post another. Edits are spaced a few seconds apart per card and several updates in between leave only the last body. Only the thread's owner, or a seat it delegated the thread to, can set the card.")

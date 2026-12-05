@@ -168,7 +168,8 @@ message, unless the owner delegated the thread to it: `rig queue thread delegate
 <earlier-qitem-id> --to <seat>` lets that seat post updates into the thread
 (`--human-intent update --reply-to <earlier-qitem-id>`) without a relay seat. The
 delegation shows on the row's history and in `rig queue show` as `threadDelegates`;
-replies the person types still reach the owner. It also posts as a new message, rather than being refused, if the
+`rig queue thread undelegate <earlier-qitem-id> --from <seat>` takes it back. Replies
+the person types still reach the owner. It also posts as a new message, rather than being refused, if the
 earlier thread is missing or closed, or while the earlier item still waits on
 the human (a pending human decision, or a row parked on the human), since a
 reply in that thread would answer the decision. In every such case the
@@ -179,6 +180,9 @@ row their reply landed as. The update posts in that thread unless one of the
 cases above applies, and `--verify` reports it the same way. A message the
 human started at the top level of the channel has no thread yet, so the answer
 posts as a new message.
+That answer is an update. To ask them to decide something instead, create a new
+**decision** (`--human-intent decision`, no `--reply-to`) that names the item it
+follows: a decision keeps its own thread, so its answer is unambiguous.
 
 For a long task in one thread, keep a single status card instead of posting each
 step: `rig queue status-card <row-that-owns-the-thread> --body-file <file>`. The
@@ -186,9 +190,6 @@ first call posts the card as a reply in the thread; later calls edit that same
 message, a few seconds apart, and only the last body sent in between shows. The
 thread's owner and a seat it delegated the thread to can set it; `rig queue show`
 on the row reports the card.
-That answer is an update. To ask them to decide something instead, create a new
-**decision** (`--human-intent decision`, no `--reply-to`) that names the item it
-follows: a decision keeps its own thread, so its answer is unambiguous.
 
 For unsolicited status updates, send a person what changed, not your standing
 state. After the first notice, check what you last sent them about that work:

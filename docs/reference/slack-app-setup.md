@@ -237,6 +237,11 @@ channels the bot token can see, with their ids ([Writing a daemon client](daemon
   next post opens a new thread in the seat's current channel, and `--reply-to` records the
   fallback as `root-other-channel`. With no map, threads behave exactly as before: an item's
   next notification reuses its open thread in whatever channel that thread was posted in.
+  The seat that owns a thread can let another seat post updates into it with
+  `rig queue thread delegate <row> --to <seat>` and take that back with
+  `rig queue thread undelegate <row> --from <seat>`; replies the person types still reach the owner.
+  `rig queue status-card <row> --body-file <file>` keeps one status message in the thread, posted once
+  and edited in place afterwards.
 - **Changing the map.** A change applies to new posts. A post already in flight (one being
   retried after a failure or an unconfirmed send) finishes in the channel and thread it started
   in, and its retry checks that channel first so it is not posted twice. This includes adding

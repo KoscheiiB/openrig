@@ -61,7 +61,7 @@ import { HUMAN_ALERT_TAG } from "../domain/gateway/human-registry.js";
 import type { HumanQuestion } from "../domain/human-questions.js";
 import { sharedChannelFor } from "../domain/gateway/participants.js";
 import { queryLimit, SQL_LIMIT_BOUND } from "./query-limit.js";
-import { delegateThread, isThreadDelegate, rootForRow, threadDelegationsFor } from "../domain/gateway/slack/thread-delegation.js";
+import { delegateThread, isThreadDelegate, rootForRow, threadDelegationsFor, undelegateThread } from "../domain/gateway/slack/thread-delegation.js";
 import { ThreadSeatMap } from "../domain/gateway/slack/thread-seat-map.js";
 import { getOpenRigHome } from "../openrig-compat.js";
 import { REMIND_TAG_PREFIX } from "../domain/gateway/slack/human-reminder-schedule.js";
@@ -2098,6 +2098,21 @@ export function queueRoutes(): Hono {
     if (!result.ok) return c.json({ error: result.error, message: result.message }, result.status);
     return c.json({ qitemId: result.root.conversationId, threadTs: result.root.threadTs, channel: result.root.channel,
       seat: result.delegation.seat, alreadyDelegated: result.alreadyDelegated });
+  });
+
+  // POST /thread/undelegate — the owner takes a delegation back ({ qitemId, from }), recorded on the root's row like the grant.
+  app.post("/thread/undelegate", async (c) => {
+    const body = await c.req.json<{ qitemId?: unknown; from?: unknown; actorSession?: string }>().catch(() => ({} as never));
+    const identity = requireSenderIdentity(c, { verb: "queue thread undelegate", bodyClaim: body.actorSession });
+    if (!identity.ok) return identity.response;
+    if (typeof body.qitemId !== "string" || !body.qitemId || typeof body.from !== "string") {
+      return c.json({ error: "delegate_invalid", message: "qitemId and from are required; nothing was written" }, 400);
+    }
+    const repo = getRepo(c);
+    const result = undelegateThread({ queueRepo: repo, threadMap: new ThreadSeatMap(repo.db), qitemId: body.qitemId, from: body.from, actor: identity.session });
+    if (!result.ok) return c.json({ error: result.error, message: result.message }, result.status);
+    return c.json({ qitemId: result.root.conversationId, threadTs: result.root.threadTs, channel: result.root.channel,
+      seat: result.delegation.seat, alreadyRevoked: result.alreadyRevoked });
   });
 
   // POST /status-card — set the body of a Slack thread's status card ({ qitemId, body }). The gateway posts the card the

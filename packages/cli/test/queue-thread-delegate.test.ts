@@ -61,3 +61,39 @@ describe("rig queue thread delegate", () => {
     expect([...out, ...errors].join("\n")).toContain("not_thread_owner");
   });
 });
+
+describe("rig queue thread undelegate", () => {
+  let out: string[];
+  let errors: string[];
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+    vi.stubEnv("OPENRIG_SESSION_NAME", "desk@rig");
+    out = [];
+    errors = [];
+    vi.spyOn(console, "log").mockImplementation((...args) => out.push(args.join(" ")));
+    vi.spyOn(console, "error").mockImplementation((...args) => errors.push(args.join(" ")));
+    process.exitCode = undefined;
+  });
+  afterAll(() => { process.exitCode = initialExitCode; });
+  const run = (deps: QueueDeps, ...args: string[]) => createProgram({ queueDeps: deps }).parseAsync(["node", "rig", "queue", "thread", "undelegate", ...args]);
+
+  it("sends the row and the seat to take back", async () => {
+    const { deps, posts } = makeDeps({ status: 200, data: { qitemId: "qitem-1", seat: "helper@rig", alreadyRevoked: false } });
+    await run(deps, "qitem-1", "--from", "helper@rig");
+    expect(posts).toEqual([{ path: "/api/queue/thread/undelegate", body: { qitemId: "qitem-1", from: "helper@rig" } }]);
+    expect(out).toEqual(["Revoked: helper@rig may no longer post updates into the thread of qitem-1"]);
+  });
+
+  it("says when the seat held no delegation", async () => {
+    const { deps } = makeDeps({ status: 200, data: { qitemId: "qitem-1", seat: "helper@rig", alreadyRevoked: true } });
+    await run(deps, "qitem-1", "--from", "helper@rig");
+    expect(out[0]).toMatch(/^Already revoked/);
+  });
+
+  it("fails with the daemon's error when the caller does not own the thread", async () => {
+    const { deps } = makeDeps({ status: 403, data: { error: "not_thread_owner", message: "Only the seat that owns the thread can revoke it" } });
+    await run(deps, "qitem-1", "--from", "helper@rig");
+    expect(process.exitCode).toBe(1);
+    expect([...out, ...errors].join("\n")).toContain("not_thread_owner");
+  });
+});

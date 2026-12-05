@@ -33,7 +33,7 @@ import { abortableSleep, POSSIBLY_POSTED_CLASS, subsystemSlackDeliver } from "./
 import { InboundRouter, SLACK_THREAD_ROOT_TAG, handleEnvelope, type SocketEnvelope, type SlackEvent, type SlackBlockActions, type InboundFilePort, type InboundFileResult, type StoredInboundFile, type FailedInboundFile } from "./inbound.js";
 import { makeInboundSenderResolver, type RegistrySurface } from "./inbound-admission.js";
 import { ThreadSeatMap, formatPostedStamp, type ThreadMapping } from "./thread-seat-map.js";
-import { isThreadDelegate } from "./thread-delegation.js";
+import { isThreadDelegate, walkToRoot } from "./thread-delegation.js";
 import { formatReminderPosted, noteReminderSkipped, reminderMayPost } from "../../policies/human-reminder.js";
 import { StatusCardFlusher } from "./status-cards.js";
 import { makeThreadReader, makeThreadRouteResolver } from "./thread-routing.js";
@@ -660,19 +660,14 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   // reply that will thread there takes that channel: one that fails the root's checks (another seat, another
   // person, a closed root, a live gate) posts top-level in the replying seat's own channel, as before.
   const personRootChannel = (p: OutboundPostPayload): string | null => {
-    let item = p.replyTo ? opts.queueRepo.getById(p.replyTo) : null;
-    let lastItem = item;
-    for (let depth = 0; item && depth < MAX_REPLY_TO_CHAIN; depth++) {
-      const root = threadMap.resolveByConversation(item.qitemId);
-      if (root) {
-        if (!item.tags?.includes(SLACK_THREAD_ROOT_TAG)) return null;
-        return deriveReplyToChoice(p, root.channel).kind === "thread" ? root.channel : null;
-      }
-      lastItem = item;
-      item = item.replyTo ? opts.queueRepo.getById(item.replyTo) : null;
+    if (!p.replyTo) return null;
+    const walk = walkToRoot(opts.queueRepo, threadMap, p.replyTo);
+    if (walk.root) {
+      if (!walk.last?.tags?.includes(SLACK_THREAD_ROOT_TAG)) return null;
+      return deriveReplyToChoice(p, walk.root.channel).kind === "thread" ? walk.root.channel : null;
     }
     // #2990: A reply in a superseded person-owned root uses that root's channel when a channel map would otherwise move it.
-    const arrival = !item && lastItem ? opts.queueRepo.arrivalThreadFor(lastItem.qitemId) : null;
+    const arrival = walk.complete && walk.last ? opts.queueRepo.arrivalThreadFor(walk.last.qitemId) : null;
     const root = arrival ? threadMap.resolveByThread(arrival.threadTs, arrival.channel) : null;
     const owner = root ? opts.queueRepo.getById(root.conversationId) : null;
     if (root && owner?.tags?.includes(SLACK_THREAD_ROOT_TAG) && deriveReplyToChoice(p, root.channel).kind === "thread") return root.channel;

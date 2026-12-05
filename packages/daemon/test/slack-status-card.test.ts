@@ -223,4 +223,17 @@ describe("thread status card", () => {
     expect(shown.statusCard).toMatchObject({ cardTs: "50.1", pending: false });
     expect(shown.threadDelegates).toEqual([{ seat: "helper@rig", by: "lead@rig" }]);
   });
+
+  it("takes a delegation back over the route: the card is refused again, and show and the history say so", async () => {
+    await post("/api/queue/thread/delegate", "lead@rig", { qitemId: rootId, to: "helper@rig" });
+    expect((await post("/api/queue/thread/undelegate", "helper@rig", { qitemId: rootId, from: "helper@rig" })).status).toBe(403);
+    const revoked = await post("/api/queue/thread/undelegate", "lead@rig", { qitemId: rootId, from: "helper@rig" });
+    expect(await revoked.json()).toMatchObject({ qitemId: rootId, seat: "helper@rig", alreadyRevoked: false });
+    expect((await setCard(rootId, "Step 1", "helper@rig")).status).toBe(403);
+    const shown = await (await app.request(`/api/queue/${rootId}`)).json();
+    expect(shown.threadDelegates).toBeUndefined();
+    const notes = repo.listTransitions(rootId).map((t) => t.transitionNote ?? "").filter((n) => n.startsWith("slack-thread-"));
+    expect(notes.map((n) => n.split(" ")[0])).toEqual(["slack-thread-delegate", "slack-thread-undelegate"]);
+    expect(await (await post("/api/queue/thread/undelegate", "lead@rig", { qitemId: rootId })).json()).toMatchObject({ error: "delegate_invalid" });
+  });
 });
