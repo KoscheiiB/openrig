@@ -41,15 +41,19 @@ function seedSecondHuman(name: string): void {
 
 /** Stub daemon honoring /api/queue/list `limit` over REAL HTTP: `total` active rows exist;
  *  a request returns min(limit, total) — exactly the shape that hid the 500-cap omission. */
-function stubQueueDaemon(total: number): Promise<{ server: Server; url: string }> {
+function stubQueueDaemon(total: number, cap?: number): Promise<{ server: Server; url: string }> {
   return new Promise((resolve) => {
     const server = createServer((req, res) => {
       const u = new URL(req.url!, "http://x");
       if (!u.pathname.endsWith("/api/queue/list")) { res.writeHead(404); res.end("{}"); return; }
-      const limit = Number.parseInt(u.searchParams.get("limit") ?? "100", 10);
+      const asked = Number.parseInt(u.searchParams.get("limit") ?? "100", 10);
+      const limit = cap === undefined ? asked : Math.min(asked, cap);
       const n = Math.min(limit, total);
       const rows = Array.from({ length: n }, (_, i) => ({ qitemId: `qitem-load-${i}`, state: "pending", summary: `row ${i}` }));
-      res.writeHead(200, { "content-type": "application/json" });
+      res.writeHead(200, {
+        "content-type": "application/json",
+        ...(cap === undefined ? {} : { "X-OpenRig-Limit": String(limit), "X-OpenRig-Truncated": total > limit ? "1" : "0" }),
+      });
       res.end(JSON.stringify(rows));
     });
     server.listen(0, "127.0.0.1", () => {
@@ -460,6 +464,26 @@ describe("rig gateway human lifecycle verbs (S12)", () => {
     } finally {
       if (prevUrl === undefined) delete process.env.OPENRIG_URL; else process.env.OPENRIG_URL = prevUrl;
       server.close();
+    }
+  });
+
+  it("F2: against a daemon that caps its page, a board over the cap is refused as unproven, and one at the cap is returned whole", async () => {
+    const prevUrl = process.env.OPENRIG_URL;
+    try {
+      for (const [total, expected] of [[1500, false], [1000, true]] as const) {
+        const { server, url } = await stubQueueDaemon(total, 1000);
+        process.env.OPENRIG_URL = url;
+        try {
+          const res = await daemonQueueRows("mike@external");
+          expect(res.ok).toBe(expected);
+          if (res.ok) expect(res.rows).toHaveLength(total);
+          else expect(res.error).toContain("completeness unproven");
+        } finally {
+          server.close();
+        }
+      }
+    } finally {
+      if (prevUrl === undefined) delete process.env.OPENRIG_URL; else process.env.OPENRIG_URL = prevUrl;
     }
   });
 

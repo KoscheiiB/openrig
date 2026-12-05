@@ -107,7 +107,7 @@ export function daemonTeamQueue(client: DaemonClient): TeamQueue {
       return asks(await list(`destinationSession=${encodeURIComponent(person)}&state=pending&limit=500`, `open asks to ${person}`));
     },
     async sessionAsks(person, sessionId) {
-      const rows = await list(`destinationSession=${encodeURIComponent(person)}&limit=2000`, `rows to ${person}`);
+      const rows = await list(`destinationSession=${encodeURIComponent(person)}&tag=${encodeURIComponent(`${SESSION_TAG}${sessionId}`)}&limit=1000`, `rows to ${person}`);
       return asks(rows.filter((row) => Array.isArray(row.tags) && (row.tags as string[]).includes(`${SESSION_TAG}${sessionId}`)));
     },
     async answer(qitemId, questionId, optionId) {
@@ -120,7 +120,7 @@ export function daemonTeamQueue(client: DaemonClient): TeamQueue {
       return { ok: false, reason: String(data.message ?? data.error ?? `HTTP ${response.status}`) };
     },
     async sent(caller) {
-      const rows = await list(`sourceSession=${encodeURIComponent(caller)}&limit=2000`, `rows from ${caller}`);
+      const rows = await list(`sourceSession=${encodeURIComponent(caller)}&tag=acp-serve&limit=1000`, `rows from ${caller}`);
       return rows.filter((row) => Array.isArray(row.tags) && (row.tags as string[]).includes("acp-serve")).map((row) => ({
         qitemId: String(row.qitemId), tsCreated: String(row.tsCreated), tsUpdated: String(row.tsUpdated),
         summary: typeof row.summary === "string" ? row.summary : null, body: typeof row.body === "string" ? row.body : "", tags: row.tags as string[],
