@@ -6,7 +6,7 @@ import { createFullTestDb, createTestApp } from "./helpers/test-app.js";
 import { RigRepository } from "../src/domain/rig-repository.js";
 import { prepareSeatLaunchAdditions } from "../src/domain/seat-launch-additions.js";
 import { seatSkillPaths } from "../src/domain/seat-skill-storage.js";
-import { seatStartupReport } from "../src/domain/seat-startup-report.js";
+import { seatStartupReport as reportFor } from "../src/domain/seat-startup-report.js";
 import type { NodeLaunchRecipe } from "../src/domain/types.js";
 
 // #26: what a Claude seat loads at start, by source, measured when asked.
@@ -25,6 +25,11 @@ afterEach(() => {
   }
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+const seatStartupReport = (db: ReturnType<typeof createFullTestDb>, nodeId: string, getRecipe: Parameters<typeof reportFor>[2]) => {
+  const row = db.prepare("SELECT n.id AS nodeId, n.rig_id AS rigId, r.name AS rigName, n.logical_id AS logicalId, n.runtime AS runtime FROM nodes n JOIN rigs r ON r.id = n.rig_id WHERE n.id = ?").get(nodeId) as Parameters<typeof reportFor>[1];
+  return reportFor(db, row, getRecipe);
+};
 
 const recipe = (spec: Record<string, unknown>): NodeLaunchRecipe => ({ version: 1, rigRoot: "/spec", rigSpec: { version: "0.2", name: "r", edges: [], pods: [{ id: "dev", label: "Dev", edges: [], members: [{ id: "impl" }] }], ...spec } as never });
 
@@ -74,15 +79,15 @@ describe("a Claude seat's startup report", () => {
     const { report } = result;
     expect(Object.fromEntries(report.sources.map((s) => [s.name, s.bytes]))).toEqual({
       "shared_guidance: g/shared.md": 100, "pod_guidance: g/pod.md": 200, "append_system_prompt_file: own.md": 300,
-      "project_claude_md: ../../CLAUDE.md": 900, "project_claude_md: ../../.claude/CLAUDE.md": 40, "project_claude_md: CLAUDE.local.md": 30,
+      "project_claude_md: ../../../CLAUDE.md": 7000, "project_claude_md: ../../CLAUDE.md": 900, "project_claude_md: ../../.claude/CLAUDE.md": 40, "project_claude_md: CLAUDE.local.md": 30,
       user_claude_md: 50, "startup_file: brief.md": 60, startup_text: 5,
     });
-    expect(report.totalBytes).toBe(1685);
-    expect(report.topSources.map((s) => s.name)).toEqual(["project_claude_md: ../../CLAUDE.md", "append_system_prompt_file: own.md", "pod_guidance: g/pod.md"]);
-    expect(report.firstTurnTokens).toBeNull();
-    expect(report.estimatedTokens).toBe(Math.ceil(1685 / 4));
+    expect(report.totalBytes).toBe(8685);
+    expect(report.topSources.map((s) => s.name)).toEqual(["project_claude_md: ../../../CLAUDE.md", "project_claude_md: ../../CLAUDE.md", "append_system_prompt_file: own.md"]);
+    expect(report).not.toHaveProperty("firstTurnTokens");
+    expect(report.estimatedTokens).toBe(Math.ceil(8685 / 4));
     expect(report.estimate).toContain("estimate");
-    expect(report).toMatchObject({ limitBytes: 1500, overLimit: true, trim: { source: "project_claude_md: ../../CLAUDE.md", bytes: 900 } });
+    expect(report).toMatchObject({ limitBytes: 1500, overLimit: true, trim: { source: "project_claude_md: ../../../CLAUDE.md", bytes: 7000 } });
     db.close();
   });
 
@@ -102,16 +107,27 @@ describe("a Claude seat's startup report", () => {
     const { db, node } = seat();
     const result = seatStartupReport(db, node.id, () => null);
     if (!result.ok) throw new Error(result.message);
-    expect(result.report.sources.map((s) => s.kind)).toEqual(["project_claude_md", "project_claude_md", "project_claude_md", "user_claude_md"]);
+    expect(result.report.sources.map((s) => s.kind)).toEqual(["project_claude_md", "project_claude_md", "project_claude_md", "project_claude_md", "user_claude_md"]);
+    expect(result.report.notes.join(" ")).toContain("auto memory");
     expect(result.report.notes.join(" ")).toContain("hook output");
     expect(result.report.notes.join(" ")).toContain("no saved startup context");
     db.close();
   });
 
-  it("refuses a seat that isn't a Claude Code seat, and a node that doesn't exist", () => {
+  it("counts the user-level CLAUDE.md once when the walk up from the seat's folder reaches the config folder", () => {
+    const { db, node, outside } = seat();
+    mkdirSync(join(outside, ".claude"));
+    writeFileSync(join(outside, ".claude", "CLAUDE.md"), bytes(77));
+    process.env["CLAUDE_CONFIG_DIR"] = join(outside, ".claude");
+    const result = seatStartupReport(db, node.id, () => null);
+    if (!result.ok) throw new Error(result.message);
+    expect(result.report.sources.filter((s) => s.bytes === 77).map((s) => s.name)).toEqual(["user_claude_md"]);
+    db.close();
+  });
+
+  it("refuses a seat that isn't a Claude Code seat", () => {
     const { db, node } = seat("codex");
     expect(seatStartupReport(db, node.id, () => null)).toMatchObject({ ok: false, code: "startup_report_unsupported" });
-    expect(seatStartupReport(db, "missing", () => null)).toMatchObject({ ok: false, code: "seat_not_found" });
     db.close();
   });
 });
@@ -128,13 +144,18 @@ describe("the startup report routes", () => {
     const rig = setup.rigRepo.createRig("routes");
     setup.rigRepo.addNode(rig.id, "dev.impl", { runtime: "claude-code", cwd });
     setup.rigRepo.addNode(rig.id, "dev.coder", { runtime: "codex", cwd });
+    const badSpec = { version: "0.2", name: "routes", edges: [], startupContextLimitBytes: 0, pods: [{ id: "dev", label: "Dev", edges: [], members: [{ id: "bad", agentRef: "local:a", profile: "default", runtime: "claude-code", cwd }] }] };
+    setup.rigRepo.addNode(rig.id, "dev.bad", { runtime: "claude-code", cwd, launchRecipe: { version: 1, rigRoot: "/spec", rigSpec: badSpec as never } });
 
     const one = await setup.app.request("/api/seat/startup-report/dev.impl");
     expect(one.status).toBe(200);
-    expect(await one.json()).toMatchObject({ ok: true, report: { seat: { logicalId: "dev.impl", rigName: "routes" }, totalBytes: 12, firstTurnTokens: null, estimatedTokens: 3 } });
+    const oneBody = await one.json();
+    expect(oneBody).toMatchObject({ ok: true, report: { seat: { logicalId: "dev.impl", rigName: "routes" }, totalBytes: 12, estimatedTokens: 3 } });
+    expect(oneBody).not.toHaveProperty("seat");
     const all = await setup.app.request("/api/seat/startup-report");
     expect(all.status).toBe(200);
-    expect((await all.json() as { seats: Array<{ seat: { logicalId: string } }> }).seats.map((r) => r.seat.logicalId)).toEqual(["dev.impl"]);
+    expect((await all.json() as { seats: Array<{ seat: { logicalId: string } }> }).seats.map((r) => r.seat.logicalId).sort()).toEqual(["dev.bad", "dev.impl"]);
+    expect(await (await setup.app.request("/api/seat/startup-report/dev.bad")).json()).toMatchObject({ ok: true, report: { limitBytes: null, overLimit: null } });
     const refused = await setup.app.request("/api/seat/startup-report/dev.coder");
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({ ok: false, code: "startup_report_unsupported" });

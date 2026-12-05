@@ -1435,12 +1435,12 @@ Examples:
     .option("--json", "JSON output for agents")
     .description("Show what a Claude seat loads at start: bytes per source, the largest three, and whether it is over its spec limit")
     .addHelpText("after", `
-Read-only, for Claude Code seats. Bytes are measured when you run it: the guidance
-files and prompt file OpenRig put in the seat's prompt (shared, pod, member,
-append_system_prompt_file), its agent_file, the project CLAUDE.md files Claude reads from the
-seat's folder up to the repository root, the user-level CLAUDE.md, and the startup
-files and text OpenRig sends. Hook output, tool and skill listings and MCP tool
-definitions aren't measured.
+Read-only, for Claude Code seats. The guidance files and prompt file OpenRig put in the
+seat's prompt (shared, pod, member, append_system_prompt_file) count the bytes recorded when
+the prompt was built; the rest is measured when you run it: the seat's agent_file, the project
+CLAUDE.md files Claude reads from the seat's folder up to /, the user-level CLAUDE.md, and the
+startup files and text OpenRig sends. Hook output, tool and skill listings, MCP tool
+definitions and the other sources named in the notes aren't measured.
 The daemon records no first-turn token count per seat, so the token figure is an
 estimate (bytes / 4) and says so. startup_context_limit_bytes, in the rig spec or on a
 member, flags a seat whose sources add up to more and names the largest source to trim.
@@ -1465,7 +1465,7 @@ Examples:
       }
       const reports = (seat ? [res.data["report"]] : res.data["seats"]) as StartupReportView[];
       if (reports.length === 0) console.log("No Claude seats in an active rig.");
-      for (const report of reports) printStartupReport(report);
+      printStartupReports(reports);
     });
 
   cmd
@@ -2448,29 +2448,32 @@ interface StartupReportView {
   totalBytes: number;
   estimatedTokens: number;
   estimate: string;
-  firstTurnTokens: number | null;
-  topSources: Array<{ name: string; bytes: number }>;
+  topSources: Array<{ name: string }>;
   limitBytes: number | null;
-  overLimit: boolean | null;
   trim?: { source: string; bytes: number };
+  overLimit: boolean | null;
   notes: string[];
 }
 
-function printStartupReport(report: StartupReportView): void {
-  console.log(`${report.seat.logicalId}@${report.seat.rigName ?? "?"}: ${report.totalBytes} bytes at start`);
-  console.log(`  First-turn tokens: ${report.firstTurnTokens === null ? "not recorded" : report.firstTurnTokens}; about ${report.estimatedTokens} tokens (${report.estimate})`);
-  console.log("  Largest sources:");
-  for (const source of report.topSources) console.log(`    ${String(source.bytes).padStart(8)}  ${source.name}`);
-  if (report.sources.length > report.topSources.length) {
-    console.log("  All sources:");
-    for (const source of report.sources) console.log(`    ${String(source.bytes).padStart(8)}  ${source.name}`);
+const NOT_MEASURED_NOTE = "not measured:";
+
+function printStartupReports(reports: StartupReportView[]): void {
+  for (const report of reports) {
+    const largest = new Set(report.topSources.map((source) => source.name));
+    console.log(`${report.seat.logicalId}@${report.seat.rigName ?? "?"}: ${report.totalBytes} bytes at start, about ${report.estimatedTokens} tokens (${report.estimate})`);
+    console.log("  Sources, largest first (* the largest three):");
+    for (const source of [...report.sources].sort((a, b) => b.bytes - a.bytes)) {
+      console.log(`  ${largest.has(source.name) ? "*" : " "} ${String(source.bytes).padStart(8)}  ${source.name}`);
+    }
+    if (report.limitBytes !== null) {
+      console.log(report.overLimit
+        ? `  OVER the limit of ${report.limitBytes} bytes by ${report.totalBytes - report.limitBytes}; trim ${report.trim?.source} (${report.trim?.bytes} bytes), the largest source`
+        : `  Within the limit of ${report.limitBytes} bytes`);
+    }
+    for (const note of report.notes.filter((entry) => !entry.startsWith(NOT_MEASURED_NOTE))) console.log(`  Note: ${note}`);
   }
-  if (report.limitBytes !== null) {
-    console.log(report.overLimit
-      ? `  OVER the limit of ${report.limitBytes} bytes by ${report.totalBytes - report.limitBytes}; trim ${report.trim?.source} (${report.trim?.bytes} bytes), the largest source`
-      : `  Within the limit of ${report.limitBytes} bytes`);
-  }
-  for (const note of report.notes) console.log(`  Note: ${note}`);
+  const notMeasured = reports[0]?.notes.find((note) => note.startsWith(NOT_MEASURED_NOTE));
+  if (notMeasured) console.log(`Note: ${notMeasured}`);
 }
 
 function printEffortReport(data: Record<string, unknown>): void {

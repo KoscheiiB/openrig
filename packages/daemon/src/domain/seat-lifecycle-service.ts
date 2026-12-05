@@ -860,24 +860,19 @@ export class SeatLifecycleService {
   }
 
   /** What one Claude seat loads at start, by source (rig seat startup-report). Read only. */
-  startupReport(seatRef: string): ({ ok: true; report: SeatStartupReport } & { seat: SeatDescriptor }) | SeatRefusal {
+  startupReport(seatRef: string): { ok: true; report: SeatStartupReport } | SeatRefusal {
     const resolved = this.resolveSeat(seatRef);
     if ("code" in resolved) return resolved;
-    const result = seatStartupReport(this.db, resolved.nodeId, (nodeId) => this.rigRepo.getNodeLaunchRecipe(nodeId));
-    return result.ok ? { ok: true, seat: this.describe(resolved), report: result.report } : { ok: false, code: result.code, message: result.message };
+    const result = seatStartupReport(this.db, resolved.entry, (nodeId) => this.rigRepo.getNodeLaunchRecipe(nodeId));
+    return result.ok ? result : { ok: false, code: result.code, message: result.message };
   }
 
   /** The startup report of every Claude seat in an active rig, one entry each. Read only. */
-  startupReports(): Array<SeatStartupReport> {
-    const reports: Array<SeatStartupReport> = [];
-    for (const rig of this.rigRepo.listRigs()) {
-      for (const entry of getNodeInventory(this.db, rig.id)) {
-        if (entry.runtime !== "claude-code" || !entry.nodeId) continue;
-        const result = seatStartupReport(this.db, entry.nodeId, (nodeId) => this.rigRepo.getNodeLaunchRecipe(nodeId));
-        if (result.ok) reports.push(result.report);
-      }
-    }
-    return reports;
+  startupReports(): SeatStartupReport[] {
+    return this.rigRepo.listRigs().flatMap((rig) => getNodeInventory(this.db, rig.id).flatMap((entry) => {
+      const result = entry.runtime === "claude-code" ? seatStartupReport(this.db, entry, (nodeId) => this.rigRepo.getNodeLaunchRecipe(nodeId)) : undefined;
+      return result?.ok ? [result.report] : [];
+    }));
   }
 
   /** Record an operator-selected runtime home for an existing seat's next launch (rig seat record-runtime-home): see

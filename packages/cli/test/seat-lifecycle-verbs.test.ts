@@ -205,7 +205,7 @@ describe("rig seat set-permissions", () => {
 describe("rig seat startup-report (#26)", () => {
   const report = { seat: { rigName: "homes", logicalId: "dev.impl" }, sources: [{ name: "project_claude_md: CLAUDE.md", bytes: 900 }, { name: "pod_guidance: g/pod.md", bytes: 100 },
     { name: "user_claude_md", bytes: 50 }, { name: "startup_text", bytes: 10 }],
-    totalBytes: 1060, estimatedTokens: 265, estimate: "estimate: bytes / 4", firstTurnTokens: null,
+    totalBytes: 1060, estimatedTokens: 265, estimate: "estimate: bytes / 4",
     topSources: [{ name: "project_claude_md: CLAUDE.md", bytes: 900 }, { name: "pod_guidance: g/pod.md", bytes: 100 }, { name: "user_claude_md", bytes: 50 }],
     limitBytes: 1000, overLimit: true, trim: { source: "project_claude_md: CLAUDE.md", bytes: 900 }, notes: ["not measured: hook output"] };
 
@@ -216,7 +216,11 @@ describe("rig seat startup-report (#26)", () => {
     expect(calls).toEqual([{ path: "/api/seat/startup-report/dev-impl%40homes", body: undefined }]);
     const text = logs.join("\n");
     expect(text).toContain("dev.impl@homes: 1060 bytes at start");
-    expect(text).toContain("First-turn tokens: not recorded; about 265 tokens (estimate: bytes / 4)");
+    expect(text).toContain("1060 bytes at start, about 265 tokens (estimate: bytes / 4)");
+    expect(text).not.toContain("First-turn");
+    expect(text.match(/project_claude_md: CLAUDE.md/g)).toHaveLength(2);
+    expect(text).toContain("* ");
+    expect(text.match(/^Note: not measured: hook output$/m)).not.toBeNull();
     expect(text).toContain("OVER the limit of 1000 bytes by 60; trim project_claude_md: CLAUDE.md (900 bytes), the largest source");
   });
 
