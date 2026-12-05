@@ -642,6 +642,32 @@ describe("MCP Server", () => {
       }
     });
 
+    it("finds this conversation's issued rows with one read at the page cap, never widening the limit", async () => {
+      try {
+        const address = "conversation-0123456789ab@kernel";
+        const tag = "conversation-key:claude:1a2b3c4d.5000:4242";
+        const rows = Array.from({ length: 1000 }, (_, i) => ({ qitemId: `qitem-${i}`, tags: [tag], returnRoute: i === 999 ? address : `other-${i}@kernel`, returnRouteBasis: "issued" }));
+        const lists: string[] = [];
+        const get = vi.fn(async (route: string) => {
+          if (route.startsWith("/api/queue/list")) {
+            lists.push(route);
+            return { status: 200, data: rows, headers: new Headers({ "X-OpenRig-Limit": "1000", "X-OpenRig-Truncated": "1" }) };
+          }
+          return { status: 200, data: { qitemId: "qitem-ask", destinationSession: address } };
+        });
+        const bound = mockClient({ post: vi.fn(async () => ({ status: 200, data: { qitemId: "qitem-ask", state: "in-progress" } })) });
+        bound.bindSender = vi.fn();
+        await seatless("", post(), get, { conversationKey: () => "claude:1a2b3c4d.5000:4242", clientFactory: () => bound });
+        const claim = await mcpClient.callTool({ name: "rig_queue_claim", arguments: { qitemId: "qitem-ask" } });
+        expect(claim.isError).toBeFalsy();
+        expect(lists.map((route) => Object.fromEntries(new URLSearchParams(route.split("?")[1])))).toEqual([{ tag, limit: "1000" }]);
+        expect(bound.bindSender).toHaveBeenCalledWith(address);
+        await cleanup();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("a message says so in its text and stays unsigned; a chat message declares the unknown sender", async () => {
       try {
         const fn = post();

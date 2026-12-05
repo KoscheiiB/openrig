@@ -80,6 +80,9 @@ function queueListPage(headers: Headers | undefined): { limit: number; truncated
   return { limit: Number(limit), truncated: truncated === "1" };
 }
 
+/** The most rows GET /api/queue/list returns in one page. */
+const ISSUED_ROWS_LIMIT = 1000;
+
 /** structuredContent is an object, so a list comes back as { items }. */
 function structured(data: unknown): Record<string, unknown> {
   if (data && typeof data === "object" && !Array.isArray(data)) return data as Record<string, unknown>;
@@ -1341,14 +1344,11 @@ export function createMcpServer(client: DaemonClient, options: { seat?: string; 
     const name = ((detail.data ?? {}) as RigDetail).rig?.name;
     return scope?.rig(name) ? name as string : outOfScope(`Rig ${handle}`);
   };
-  /** Every row tagged with this conversation's key, widening the page until it holds them all, as the hook bridge's
-   *  conversationRows does; none when a read fails. */
+  /** The rows tagged with this conversation's key, newest first, in one read at the daemon's page cap (the list has no way
+   *  to read past it); none when a read fails. */
   const issuedRows = async (tag: string): Promise<Array<{ returnRoute?: unknown; returnRouteBasis?: unknown; tags?: unknown }>> => {
-    for (let limit = 100; ; limit *= 2) {
-      const res = await client.get(`/api/queue/list?${new URLSearchParams({ tag, limit: String(limit) }).toString()}`);
-      if (res.status >= 400 || !Array.isArray(res.data)) return [];
-      if (res.data.length < limit) return res.data;
-    }
+    const res = await client.get(`/api/queue/list?${new URLSearchParams({ tag, limit: String(ISSUED_ROWS_LIMIT) }).toString()}`);
+    return res.status >= 400 || !Array.isArray(res.data) ? [] : res.data;
   };
   /** Addresses OpenRig issued to this stdio server's own creates (an explicit or default `returnRoute: auto`), as each
    *  create's answer names them. They're the conversation's own when it has no key to record them under: an app that isn't
