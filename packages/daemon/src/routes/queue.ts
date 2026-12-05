@@ -61,6 +61,8 @@ import { HUMAN_ALERT_TAG } from "../domain/gateway/human-registry.js";
 import type { HumanQuestion } from "../domain/human-questions.js";
 import { sharedChannelFor } from "../domain/gateway/participants.js";
 import { queryLimit, SQL_LIMIT_BOUND } from "./query-limit.js";
+import { delegateThread, threadDelegationsFor } from "../domain/gateway/slack/thread-delegation.js";
+import { ThreadSeatMap } from "../domain/gateway/slack/thread-seat-map.js";
 import { feedPerspective } from "../domain/feed-perspective.js";
 import { waitForQueueItem } from "../domain/queue-read-wait.js";
 import { exemptSlowOpRequest } from "../domain/slow-op-recorder.js";
@@ -2068,6 +2070,22 @@ export function queueRoutes(): Hono {
     }
   });
 
+  // POST /thread/delegate — the seat that owns a Slack thread lets another seat post human updates into it
+  // ({ qitemId, to }). The owner is the transport-derived sender; the delegation is recorded on the root's row.
+  app.post("/thread/delegate", async (c) => {
+    const body = await c.req.json<{ qitemId?: unknown; to?: unknown; actorSession?: string }>().catch(() => ({} as never));
+    const identity = requireSenderIdentity(c, { verb: "queue thread delegate", bodyClaim: body.actorSession });
+    if (!identity.ok) return identity.response;
+    if (typeof body.qitemId !== "string" || !body.qitemId || typeof body.to !== "string") {
+      return c.json({ error: "delegate_invalid", message: "qitemId and to are required; nothing was written" }, 400);
+    }
+    const repo = getRepo(c);
+    const result = delegateThread({ queueRepo: repo, threadMap: new ThreadSeatMap(repo.db), qitemId: body.qitemId, to: body.to, actor: identity.session });
+    if (!result.ok) return c.json({ error: result.error, message: result.message }, result.status);
+    return c.json({ qitemId: result.root.conversationId, threadTs: result.root.threadTs, channel: result.root.channel,
+      seat: result.delegation.seat, alreadyDelegated: result.alreadyDelegated });
+  });
+
   // POST /:qitemId/clear-timer — #1933 follow-up: clear a held row's own park-generated timer while the row stays held.
   // The body carries the caller's read of the row ({ expectWakeRef, expectBlockedOn, expectDestination }); one that no
   // longer holds writes nothing (409 qitem_state_changed). The row keeps its state, owner, blocker, continuation and
@@ -2934,8 +2952,11 @@ export function queueRoutes(): Hono {
     const lateAnswer = repo.lateAnswerStatus(item);
     const notes = repo.notesSinceClaim(item);
     const transfer = repo.transferFence(qitemId);
+    const threadRoot = new ThreadSeatMap(repo.db).resolveByConversation(qitemId);
+    const threadDelegates = threadRoot ? threadDelegationsFor(repo, threadRoot).map((d) => ({ seat: d.seat, by: d.by })) : [];
     return c.json({
       ...item,
+      ...(threadDelegates.length > 0 ? { threadDelegates } : {}),
       ...(elsewhere ? { advisories: [{ code: "qitem_id_reassigned", message: `This row is other work here. ${sender}'s item ${qitemId} ${where}.` }], senderLocalQitemId: elsewhere } : {}),
       ...(ambiguous ? { advisories: [{ code: "sender_item_ambiguous", message: `${sender} has two items under ${qitemId} here (a local create and a relayed one): ${ambiguous.join(" and ")}. This row may be either; read each by its id.` }], senderLocalQitemIds: ambiguous } : {}),
       ...(transfer ? { transfer } : {}),

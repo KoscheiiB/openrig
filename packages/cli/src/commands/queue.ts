@@ -2440,6 +2440,25 @@ For a new cross-host transfer, prefer rig queue handoff --host <registered-host>
       });
     });
 
+  const thread = cmd
+    .command("thread")
+    .description("Slack thread operations for human updates");
+  thread
+    .command("delegate <qitemId>")
+    .description("Let another seat post human updates into the Slack thread this row owns. Name the row that opened the thread (or an update that posted into it); the delegate then uses --human-intent update --reply-to <that row> and its update posts in the thread, not as a new message. Only the seat that owns the thread can delegate it; replies the person types still reach the owner. The delegation is recorded on the row's history.")
+    .requiredOption("--to <seat>", "The seat to delegate to, such as name@rig")
+    .option("--json", "JSON output for agents")
+    .action(async (qitemId: string, opts: { to: string; json?: boolean }) => {
+      if (!requireSeatSession("actor")) return;
+      const deps = getDeps();
+      await withClient(deps, async (client) => {
+        const res = await client.post<{ qitemId?: string; seat?: string; threadTs?: string; alreadyDelegated?: boolean }>(
+          "/api/queue/thread/delegate", { qitemId, to: opts.to });
+        if (res.status >= 400 || opts.json) return printResult(opts.json ?? false, res.data, res.status);
+        console.log(`${res.data.alreadyDelegated ? "Already delegated" : "Delegated"}: ${res.data.seat} may post updates into the thread of ${res.data.qitemId} (--reply-to ${res.data.qitemId})`);
+      });
+    });
+
   // #1933 follow-up (OPR.0.7.29.1): clear a held row's own park timer while it stays held. The CLI reads the row first
   // and sends that read as the clear's expectations, so a re-park or a change of blocker or owner in between writes
   // nothing. The actor is the seat itself (X-OpenRig-Session), as for tag and update.

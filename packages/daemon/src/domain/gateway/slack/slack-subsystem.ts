@@ -32,7 +32,8 @@ import { SlackNoticeContentDedup } from "./notice-content-dedup.js";
 import { abortableSleep, POSSIBLY_POSTED_CLASS, subsystemSlackDeliver } from "./slack-delivery.js";
 import { InboundRouter, SLACK_THREAD_ROOT_TAG, handleEnvelope, type SocketEnvelope, type SlackEvent, type SlackBlockActions, type InboundFilePort, type InboundFileResult, type StoredInboundFile, type FailedInboundFile } from "./inbound.js";
 import { makeInboundSenderResolver, type RegistrySurface } from "./inbound-admission.js";
-import { ThreadSeatMap, formatPostedStamp } from "./thread-seat-map.js";
+import { ThreadSeatMap, formatPostedStamp, type ThreadMapping } from "./thread-seat-map.js";
+import { isThreadDelegate } from "./thread-delegation.js";
 import { makeThreadReader, makeThreadRouteResolver } from "./thread-routing.js";
 import { resolveInboundChannelDestination, resolveOutboundChannel, unsupportedChannelMapFields } from "./channel-map.js";
 import { resolveRigRepresentative } from "../../queue-owner.js";
@@ -601,8 +602,9 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   const MAX_REPLY_TO_CHAIN = REPLY_TO_CHAIN_LIMIT;
   // The root's seat answers in its own thread, and so does the seat its replies reach: for a root OpenRig's machinery
   // posted, that is the channel's reader, so the seat that got the person's reply can answer there.
-  const ownsRoot = (root: { seat: string; channel: string }, sender: string): boolean =>
-    root.seat === sender || threadReader(root.seat, root.channel) === sender;
+  // A seat the root's owner delegated the thread to (thread-delegation.ts) posts there too.
+  const ownsRoot = (root: ThreadMapping, sender: string): boolean =>
+    root.seat === sender || threadReader(root.seat, root.channel) === sender || isThreadDelegate(opts.queueRepo, root, sender);
   const deriveReplyToChoice = (p: OutboundPostPayload, channel: string): ReplyToChoice => {
     let item = p.replyTo ? opts.queueRepo.getById(p.replyTo) : null;
     for (let depth = 0; item && depth < MAX_REPLY_TO_CHAIN; depth++) {

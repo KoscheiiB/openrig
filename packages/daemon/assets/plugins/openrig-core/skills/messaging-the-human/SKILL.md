@@ -155,7 +155,11 @@ human saw, such as the parked row, and create the update on the same host as
 that item. Send the update from the seat that owns that thread: the seat that
 parked the row, or the author of the earlier item. A human reply in a thread
 reaches its owning seat, so an update from any other seat posts as a new
-message. It also posts as a new message, rather than being refused, if the
+message, unless the owner delegated the thread to it: `rig queue thread delegate
+<earlier-qitem-id> --to <seat>` lets that seat post updates into the thread
+(`--human-intent update --reply-to <earlier-qitem-id>`) without a relay seat. The
+delegation shows on the row's history and in `rig queue show` as `threadDelegates`;
+replies the person types still reach the owner. It also posts as a new message, rather than being refused, if the
 earlier thread is missing or closed, or while the earlier item still waits on
 the human (a pending human decision, or a row parked on the human), since a
 reply in that thread would answer the decision. In every such case the

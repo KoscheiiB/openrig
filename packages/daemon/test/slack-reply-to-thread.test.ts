@@ -21,6 +21,7 @@ import type { WsLike } from "../src/domain/gateway/slack/socket-inbound.js";
 import { CLICK_REPLIES } from "../src/domain/gateway/slack/inbound.js";
 import { DEFAULT_CONFIG, saveConfig } from "../src/domain/gateway/slack/config.js";
 import { resolveSlackHandle } from "../src/domain/gateway/human-registry.js";
+import { delegateThread, threadDelegationsFor } from "../src/domain/gateway/slack/thread-delegation.js";
 import { ThreadSeatMap, parsePostedStamp } from "../src/domain/gateway/slack/thread-seat-map.js";
 import type { FetchImpl } from "../src/domain/gateway/slack/slack-api.js";
 import { MissionControlActionLog } from "../src/domain/mission-control/mission-control-action-log.js";
@@ -918,6 +919,72 @@ describe("update --reply-to an earlier item's thread (#96)", () => {
       await deliver(update.qitemId);
       expect(posts.at(-1)?.thread_ts).toBeUndefined();
       expect(repo.getById(update.qitemId)?.replyToFallback).toBe("root-other-seat (thread 1.1)");
+    });
+
+    describe("thread delegation", () => {
+      const rowCount = () => (db.prepare("SELECT COUNT(*) AS n FROM queue_items").get() as { n: number }).n;
+      const delegate = (qitemId: string, to: string, actor = "author@rig") =>
+        delegateThread({ queueRepo: repo, threadMap: new ThreadSeatMap(db), qitemId, to, actor });
+
+      it("a delegated seat's update lands in the original thread as exactly one row, and wakes no other seat", async () => {
+        const decision = await repo.create({ ...request, humanAlert: true });
+        await deliver(decision.qitemId);
+        resolveDecision(decision.qitemId);
+        expect(delegate(decision.qitemId, "helper@rig")).toMatchObject({ ok: true, alreadyDelegated: false });
+
+        const before = rowCount();
+        const update = await repo.create({ ...request, sourceSession: "helper@rig", humanIntent: "update", body: "Merged.", replyTo: decision.qitemId });
+        await deliver(update.qitemId);
+        expect(posts.at(-1)?.thread_ts).toBe("1.1");
+        expect(repo.getById(update.qitemId)).toMatchObject({ state: "done", replyToFallback: null });
+        expect(rowCount() - before).toBe(1);
+        const created = db.prepare("SELECT destination_session AS d FROM queue_items WHERE qitem_id = ?").get(update.qitemId) as { d: string };
+        expect(created.d).toBe(human);
+        expect(new ThreadSeatMap(db).resolveByThread("1.1")).toMatchObject({ conversationId: decision.qitemId, seat: "author@rig" });
+      });
+
+      it("a seat that was not delegated keeps posting as a new message", async () => {
+        const decision = await repo.create({ ...request, humanAlert: true });
+        await deliver(decision.qitemId);
+        resolveDecision(decision.qitemId);
+        delegate(decision.qitemId, "helper@rig");
+        const update = await repo.create({ ...request, sourceSession: "other@rig", humanIntent: "update", replyTo: decision.qitemId });
+        await deliver(update.qitemId);
+        expect(posts.at(-1)?.thread_ts).toBeUndefined();
+        expect(repo.getById(update.qitemId)?.replyToFallback).toBe("root-other-seat (thread 1.1)");
+      });
+
+      it("records the delegation on the root row's history and is idempotent", async () => {
+        const decision = await repo.create({ ...request, humanAlert: true });
+        await deliver(decision.qitemId);
+        expect(delegate(decision.qitemId, "helper@rig")).toMatchObject({ ok: true, alreadyDelegated: false });
+        expect(delegate(decision.qitemId, "helper@rig")).toMatchObject({ ok: true, alreadyDelegated: true });
+        const notes = repo.listTransitions(decision.qitemId).map((t) => t.transitionNote ?? "").filter((n) => n.startsWith("slack-thread-delegate "));
+        expect(notes).toEqual(["slack-thread-delegate thread_ts=1.1 channel=C-TEST seat=helper@rig by=author@rig"]);
+        expect(threadDelegationsFor(repo, new ThreadSeatMap(db).resolveByConversation(decision.qitemId)!)).toHaveLength(1);
+      });
+
+      it("refuses a delegation from a seat that does not own the thread, to a person, or on a missing or closed thread", async () => {
+        const decision = await repo.create({ ...request, humanAlert: true });
+        await deliver(decision.qitemId);
+        expect(delegate(decision.qitemId, "helper@rig", "other@rig")).toMatchObject({ ok: false, status: 403, error: "not_thread_owner" });
+        expect(delegate(decision.qitemId, human)).toMatchObject({ ok: false, status: 400, error: "delegate_invalid" });
+        expect(delegate("no-such-qitem", "helper@rig")).toMatchObject({ ok: false, status: 404 });
+        const noRoot = await repo.create({ ...request, humanIntent: "update" });
+        expect(delegate(noRoot.qitemId, "helper@rig")).toMatchObject({ ok: false, status: 409, error: "thread_root_missing" });
+        new ThreadSeatMap(db).close("1.1");
+        expect(delegate(decision.qitemId, "helper@rig")).toMatchObject({ ok: false, status: 409, error: "thread_closed" });
+      });
+
+      it("ignores a delegation note forged over HTTP: only the daemon's own write counts", async () => {
+        const decision = await repo.create({ ...request, humanAlert: true });
+        await deliver(decision.qitemId);
+        resolveDecision(decision.qitemId);
+        repo.update({ qitemId: decision.qitemId, actorSession: "other@rig", transitionNote: "slack-thread-delegate thread_ts=1.1 channel=C-TEST seat=other@rig by=author@rig" });
+        const update = await repo.create({ ...request, sourceSession: "other@rig", humanIntent: "update", replyTo: decision.qitemId });
+        await deliver(update.qitemId);
+        expect(posts.at(-1)?.thread_ts).toBeUndefined();
+      });
     });
 
     it("names a chain past the walk bound as chain-too-long, not a missing root", async () => {
