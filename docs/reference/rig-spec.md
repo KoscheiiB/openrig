@@ -339,7 +339,7 @@ carries deny rules for the files that hold a login:
 
 The file tools are denied by path (`Read(~/.claude/settings.json)`), and the shell is denied any command that names the
 file, whatever reads it, however the home folder is spelled (`~`, `$HOME`, `${HOME}`, either of the last two in double
-quotes, or its full path). `rig seat permissions <seat> --json` lists the rules under
+quotes, or its full path). `rig seat status <seat> --json` lists the rules under
 `permissions.account.openRigAdds.claudeDeny`.
 
 Two limits are kept on purpose:
