@@ -83,13 +83,30 @@ const firstAtOrAfter = (sorted: number[], value: number): number => {
  * Mask credentials in a pane's rows when a long one is wrapped across rows. `joined` is the same screen read with its
  * wrapped rows joined, so a token is whole there; each match is mapped back by the order of the visible characters, which
  * the two reads share, and the rows keep their line breaks: the first row of a token carries `[REDACTED]` and the rest of
- * its characters are dropped. When the two reads disagree (the screen changed between them), only what each row holds
- * on its own is masked.
+ * its characters are dropped. When the two reads disagree (the screen changed between them) or the joined read is
+ * missing, a row break is treated as a possible wrap, so a token that crosses one is masked: once with every break
+ * closed up, and once with only the breaks after a full-width row closed up (a shorter row ended its line).
  */
 export function redactWrappedContent(rows: string, joined: string | null): string {
-  if (joined === null) return redactTranscriptContent(rows);
+  if (joined === null || !wrappedReadsAgree(rows, joined)) {
+    const lines = rows.split("\n");
+    const width = Math.max(...lines.map((line) => line.length));
+    const closed = lines.join("");
+    const closedAtFullRows = lines.map((line, i) => (i < lines.length - 1 && line.length < width ? `${line} ` : line)).join("");
+    return redactMatches(redactMatches(rows, closed), closedAtFullRows);
+  }
+  return redactMatches(rows, joined);
+}
+
+/** Whether the rows read and the joined read hold the same visible characters in the same order. */
+export function wrappedReadsAgree(rows: string, joined: string | null): boolean {
+  if (joined === null) return false;
   const rowAt = visibleAt(rows), joinedAt = visibleAt(joined);
-  if (rowAt.length !== joinedAt.length || rowAt.some((at, i) => rows[at] !== joined[joinedAt[i]!])) return redactTranscriptContent(rows);
+  return rowAt.length === joinedAt.length && rowAt.every((at, i) => rows[at] === joined[joinedAt[i]!]);
+}
+
+function redactMatches(rows: string, joined: string): string {
+  const rowAt = visibleAt(rows), joinedAt = visibleAt(joined);
   const spans: Array<[number, number]> = [];
   for (const pattern of TRANSCRIPT_SECRET_PATTERNS) {
     for (const match of joined.matchAll(pattern)) {

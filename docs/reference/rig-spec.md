@@ -356,7 +356,9 @@ its next fresh launch, restore or resume; a restart in place keeps the settings 
 Text that looks like a credential (API keys, bearer tokens, private keys) is masked as it is in transcripts when a pane
 is captured through `rig capture` or a pane preview, and when it is relayed to Slack. A token that the pane wrapped
 across rows is masked too: the screen keeps its rows, with `[REDACTED]` where the token starts and the rest of it
-dropped. The input box's text and hint are masked the same way. A transcript search (`rig transcript <seat> --grep`) matches the
+dropped. When the two reads of the pane disagree, OpenRig reads both again once, and if they still disagree it treats every
+row break as a possible wrap and masks a token that crosses one, so a changing screen can mask more than it needs to rather
+than less. The input box's text and hint are masked the same way. A transcript search (`rig transcript <seat> --grep`) matches the
 stored text, so a pattern shaped like a credential still finds its lines, and both the echoed pattern and the matches
 come back masked.
 

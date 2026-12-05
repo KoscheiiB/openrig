@@ -42,7 +42,7 @@ import type { RigRepository } from "./rig-repository.js";
 import { communityHarnessOf, isCommunityHarnessRuntime } from "./built-in-runtimes.js";
 import { claudeResumeRotation, sessionCommunityHarnessSelect, type SessionRegistry } from "./session-registry.js";
 import type { TmuxAdapter, TmuxResult } from "../adapters/tmux.js";
-import { redactTranscriptContent, redactWrappedContent } from "./transcript-redaction.js";
+import { redactTranscriptContent, redactWrappedContent, wrappedReadsAgree } from "./transcript-redaction.js";
 import { tmuxUnsetWindowSizeCommand } from "../adapters/tmux-server.js";
 import { newPinHolder, readPinSizing, recordPin, releasePin, WINDOW_SIZE_PRIOR_OPTION, withWindowPin, type PinRelease } from "../terminal/window-pin.js";
 import { latestHookPermissionPending, latestHookWaitsOnPerson, type AgentActivityStore } from "./agent-activity-store.js";
@@ -5492,10 +5492,15 @@ export class SessionTransport {
         : undefined;
       const promptPane = opts?.promptPane ? await this.capturePromptPane(sessionName, content, runtime) : undefined;
       if (opts?.redact) {
-        const joined = await this.tmuxAdapter.capturePaneContent(sessionName, lines, { joinWrappedLines: true });
+        let rows = content;
+        let joined = await this.tmuxAdapter.capturePaneContent(sessionName, lines, { joinWrappedLines: true });
+        if (!wrappedReadsAgree(rows, joined)) {
+          rows = await this.tmuxAdapter.capturePaneContent(sessionName, lines) ?? rows;
+          joined = await this.tmuxAdapter.capturePaneContent(sessionName, lines, { joinWrappedLines: true });
+        }
         const masked = (span: InputBoxSpan | null) => span && { ...span, text: redactTranscriptContent(span.text) };
         const maskedBox = inputBox && { ...inputBox, input: masked(inputBox.input), suggestion: masked(inputBox.suggestion), hint: redactTranscriptContent(inputBox.hint) };
-        return { ok: true, sessionName, content: redactWrappedContent(content, joined), lines, ...(maskedBox ? { inputBox: maskedBox } : {}), ...(promptPane ? { promptPane } : {}) };
+        return { ok: true, sessionName, content: redactWrappedContent(rows, joined), lines, ...(maskedBox ? { inputBox: maskedBox } : {}), ...(promptPane ? { promptPane } : {}) };
       }
       return { ok: true, sessionName, content, lines, ...(inputBox ? { inputBox } : {}), ...(promptPane ? { promptPane } : {}) };
     };

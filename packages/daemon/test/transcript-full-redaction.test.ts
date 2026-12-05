@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { createFullTestDb, createTestApp } from "./helpers/test-app.js";
 import { TranscriptStore } from "../src/domain/transcript-store.js";
-import { TRANSCRIPT_SECRET_PATTERNS, hasTranscriptSecret, redactTranscriptContent, redactWrappedContent } from "../src/domain/transcript-redaction.js";
+import { TRANSCRIPT_SECRET_PATTERNS, hasTranscriptSecret, redactTranscriptContent, redactWrappedContent, wrappedReadsAgree } from "../src/domain/transcript-redaction.js";
 import * as surface from "../src/transcript-redaction-surface.js";
 
 // The full-transcript route keeps the identifiers an agent needs (full commits, 64-hex hashes, long paths, ids)
@@ -55,6 +55,22 @@ describe("a credential wrapped across the rows of a pane", () => {
   it("masks what each row holds when the joined read is missing or differs", () => {
     expect(redactWrappedContent(`a ${apiKey}`, null)).toBe("a [REDACTED]");
     expect(redactWrappedContent(`a ${apiKey}`, "something else")).toBe("a [REDACTED]");
+  });
+
+  it("masks a token wrapped across rows when the joined read is missing or differs", () => {
+    const rows = fold(`key is ${apiKey} here\n${bearer.replace(" ", "\n")}\n`, 12);
+    for (const joined of [null, "something else"]) {
+      const out = redactWrappedContent(rows, joined);
+      expect(out).not.toContain("Fake");
+      expect(out).toContain("[REDACTED]");
+      expect(out.split("\n")).toHaveLength(rows.split("\n").length);
+    }
+  });
+
+  it("says whether the rows read and the joined read hold the same visible characters", () => {
+    expect(wrappedReadsAgree("ab\ncd\n", "abcd")).toBe(true);
+    expect(wrappedReadsAgree("ab\ncd\n", "abce")).toBe(false);
+    expect(wrappedReadsAgree("ab", null)).toBe(false);
   });
 });
 
