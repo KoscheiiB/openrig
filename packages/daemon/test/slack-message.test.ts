@@ -69,7 +69,8 @@ describe("Slice-11 outbound message — content hygiene (item 7)", () => {
   it("redactSecrets also masks the credential shapes transcripts mask", () => {
     const text = `key sk-ant-api03-${"a".repeat(40)} and Bearer ${"b".repeat(30)}`;
     const out = redactSecrets(text);
-    expect(out).toContain("key [REDACTED] and ");
+    expect(out).toContain("key [redacted-secret] and ");
+    expect(out).not.toContain("[REDACTED]");
     expect(out).not.toContain("sk-ant");
     expect(out).not.toContain("b".repeat(30));
   });

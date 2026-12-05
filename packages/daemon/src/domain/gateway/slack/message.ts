@@ -224,7 +224,7 @@ export function redactSecrets(text: string): string {
   for (const p of SECRET_PATTERNS) {
     out = out.replace(p, REDACTED_SECRET);
   }
-  return redactTranscriptContent(out);
+  return redactTranscriptContent(out).replaceAll("[REDACTED]", REDACTED_SECRET);
 }
 
 /** S10 fix-r1 (R2 B1) — STRUCTURAL neutralization of queue-controlled content. Slack's
