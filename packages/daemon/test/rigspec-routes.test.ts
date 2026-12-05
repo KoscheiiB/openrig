@@ -171,6 +171,18 @@ describe("Rigspec export routes", () => {
     }
   });
 
+  it("names the Claude seats whose start-up limit the export doesn't carry (#26)", async () => {
+    const rig = rigRepo.createRig("r97");
+    const pod = new PodRepository(db).createPod(rig.id, "dev", "Dev");
+    const member = (id: string, limit?: number) => ({ id, agentRef: "local:a", profile: "default", runtime: "claude-code", cwd: ".", ...(limit === undefined ? {} : { startupContextLimitBytes: limit }) });
+    const recipe = { version: 1 as const, rigRoot: "/spec", rigSpec: { version: "0.2", name: "r97", edges: [], pods: [{ id: "dev", label: "Dev", edges: [], members: [member("impl", 4096), member("plain")] }] } as never };
+    rigRepo.addNode(rig.id, "dev.impl", { runtime: "claude-code", podId: pod.id, launchRecipe: recipe });
+    rigRepo.addNode(rig.id, "dev.plain", { runtime: "claude-code", podId: pod.id, launchRecipe: recipe });
+    const text = await (await app.request(`/api/rigs/${rig.id}/spec`)).text();
+    expect(text).toContain("# Not carried: startup_context_limit_bytes, set for dev.impl; add it back by hand.");
+    expect(text).not.toContain("dev.plain; add");
+  });
+
   it.each([undefined, "none"] as const)("carries a seat's plugin channels into the exported member with claude_mcp=%s (#2044)", async claudeMcp => {
     const home = fs.mkdtempSync(nodePath.join(os.tmpdir(), "export-channels-"));
     const saved = process.env["OPENRIG_HOME"];

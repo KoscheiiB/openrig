@@ -11,6 +11,7 @@ import type {
 } from "./types.js";
 import { RigNotFoundError } from "./errors.js";
 import { seatLaunchAdditionsForLaunch, seatLaunchAdditionsForNode } from "./seat-launch-additions.js";
+import { limitFromRecipe } from "./seat-startup-report.js";
 import { isAbsolute, normalize } from "node:path";
 import { validateSafePath } from "./path-safety.js";
 import { SeatPoolSlotsRepository } from "./seat-pool-slots.js";
@@ -108,6 +109,13 @@ export class RigSpecExporter {
       const additions = seatLaunchAdditionsForNode(this.db, node.id);
       return !!additions && (!!additions.agent || !!additions.appendSystemPromptFile || additions.pluginDirs.length > 0);
     }).map((node) => node.logicalId).sort();
+  }
+
+  /** #26 — Claude seats with a start-up limit (their own, else the rig's): the export doesn't carry `startup_context_limit_bytes`. */
+  startupContextLimitNotCarried(rigId: string): string[] {
+    return (this.exportableNodes(rigId)?.nodes ?? [])
+      .filter((node) => node.runtime === "claude-code" && limitFromRecipe(this.rigRepo.getNodeLaunchRecipe(node.id), node.logicalId) !== null)
+      .map((node) => node.logicalId).sort();
   }
 
   /** Per-seat changes to shared startup layers are not expressible in a rig export. */

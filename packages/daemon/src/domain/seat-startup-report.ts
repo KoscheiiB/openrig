@@ -41,7 +41,7 @@ function projectInstructionFiles(cwd: string): string[] {
   return found;
 }
 
-function limitFromRecipe(recipe: NodeLaunchRecipe | null, logicalId: string): number | null {
+export function limitFromRecipe(recipe: NodeLaunchRecipe | null, logicalId: string): number | null {
   const spec = recipe?.rigSpec;
   if (!spec) return null;
   const [podId, ...rest] = logicalId.split(".");
