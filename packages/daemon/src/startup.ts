@@ -3255,16 +3255,9 @@ export async function createDaemon(opts?: DaemonOptions): Promise<DaemonResult> 
       };
       ensureDigestJob("4h", 4 * 60 * 60);
       ensureDigestJob("daily", 24 * 60 * 60);
-      // Timed reminders for pending human rows: one repeating job; with no schedule set it finds nothing to do.
-      watchdogJobsRepoInstance.ensureAutoRegistrationAtStartup({
-        policy: "human-reminder",
-        targetSession: "human-reminder@kernel",
-        registeredBySession: "daemon@kernel",
-        intervalSeconds: 60,
-        activeWakeIntervalSeconds: null,
-        scanIntervalSeconds: null,
-        specYaml: "policy: human-reminder\ntarget:\n  session: human-reminder@kernel\n",
-      }, (message) => console.warn(message));
+      // Timed reminders for pending human rows: registered only while a schedule or a tagged row asks for them.
+      (await import("./domain/policies/human-reminder.js")).reconcileHumanReminderJob(
+        watchdogJobsRepoInstance, queueRepoInstance, OPENRIG_HOME, (message) => console.warn(message));
     }
 
     // B8 / slice-07 A3 — the MODEL-DIVERGENCE MONITOR: cause-agnostic effective-vs-pinned

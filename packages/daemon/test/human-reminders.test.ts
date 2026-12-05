@@ -20,7 +20,8 @@ import { resolveSlackHandle } from "../src/domain/gateway/human-registry.js";
 import { HumanQuietStore } from "../src/domain/gateway/human-quiet-windows.js";
 import { ThreadSeatMap } from "../src/domain/gateway/slack/thread-seat-map.js";
 import { effectiveReminderSchedule, parseReminderSchedule, rowReminderSchedule } from "../src/domain/gateway/slack/human-reminder-schedule.js";
-import { REMINDER_POSTED_PREFIX, reminderMayPost, reminderState, runHumanReminders } from "../src/domain/policies/human-reminder.js";
+import { REMINDER_POSTED_PREFIX, makeHumanReminderPolicy, reconcileHumanReminderJob, reminderMayPost, reminderState, runHumanReminders } from "../src/domain/policies/human-reminder.js";
+import { WatchdogJobsRepository } from "../src/domain/watchdog-jobs-repository.js";
 import { queueRoutes } from "../src/routes/queue.js";
 
 const HUMAN = "person";
@@ -74,8 +75,10 @@ describe("timed reminders for a pending human ask", () => {
   let wire: ReturnType<typeof buildSlackGatewayWire>;
   let posts: Array<Record<string, unknown>>;
   let base: number;
+  let clock: number;
 
   beforeEach(() => {
+    clock = Date.now();
     db = createDb(); migrate(db, ALL_MIGRATIONS);
     repo = new QueueRepository(db, new EventBus(db), { validateRig: () => true, loadHumanRegistry: () => registry as never });
     home = mkdtempSync(join(tmpdir(), "reminders-"));
@@ -86,6 +89,7 @@ describe("timed reminders for a pending human ask", () => {
     saveConfig({ ...DEFAULT_CONFIG, enabled: true, channel: "C-TEST", secretsEnvFile: secrets }, home);
     wire = buildSlackGatewayWire({
       home, queueRepo: repo, registry: { loadHumanRegistry: () => registry as never, resolveSlackHandle }, outboundIntervalMs: 3_600_000,
+      now: () => new Date(clock),
       fetchImpl: async (url, init) => {
         if (String(url).includes("chat.postMessage")) {
           posts.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
@@ -111,12 +115,17 @@ describe("timed reminders for a pending human ask", () => {
     wire.dispatcher.dispatch(OUTBOUND_OP, alert.destinationSession!, toPayload(alert));
     await vi.waitFor(() => expect(notes(row).some((n) => n.startsWith("slack-owner-notification-posted "))).toBe(true));
     base = Date.now();
+    clock = base;
     db.prepare("UPDATE queue_transitions SET ts = ? WHERE qitem_id = ? AND transition_note LIKE 'slack-owner-notification-posted %'").run(new Date(base).toISOString(), row.qitemId);
     return row;
   }
 
-  const evaluate = (minutesAfterBase: number) => runHumanReminders({ queueRepo: repo, home, registry: { loadHumanRegistry: () => registry as never },
-    dispatch: (op, ref, payload, opts) => wire.dispatcher.dispatch(op, ref, payload, opts as never), now: new Date(base + minutesAfterBase * MIN) });
+  /** One pass of the job at a simulated time; the gateway's own quiet check reads the same clock. */
+  const evaluate = (minutesAfterBase: number) => {
+    clock = base + minutesAfterBase * MIN;
+    return runHumanReminders({ queueRepo: repo, home, registry: { loadHumanRegistry: () => registry as never },
+      dispatch: (op, ref, payload, opts) => wire.dispatcher.dispatch(op, ref, payload, opts as never), now: new Date(clock) });
+  };
   /** Run one evaluation and, when it dispatched, wait for the post's receipt, then stamp it at the simulated time. */
   async function remind(row: QueueItem, minutesAfterBase: number): Promise<number> {
     const before = remindersPosted(row).length;
@@ -184,9 +193,9 @@ describe("timed reminders for a pending human ask", () => {
     expect(await remind(row, 61)).toBe(0);
     expect(await remind(row, 119)).toBe(0);
     expect(posts).toHaveLength(1);
-    quiet.end(HUMAN, { endedBy: "t", now: new Date() }); // the gateway checks quiet hours on the real clock too
     expect(await remind(row, 121)).toBe(1);
     expect(posts).toHaveLength(2);
+    expect(String(posts[1]!.text)).toContain("Reminder");
   });
 
   it("a reminder dispatched before quiet hours began posts nothing at post time", async () => {
@@ -244,5 +253,94 @@ describe("timed reminders for a pending human ask", () => {
     setSchedule([60]);
     await postedAsk({ humanIntent: "update", humanAlert: false });
     expect(await evaluate(61)).toMatchObject({ dispatched: 0 });
+  });
+});
+
+describe("the human-reminder watchdog job exists only while something asks for it", () => {
+  let db: Database.Database;
+  let repo: QueueRepository;
+  let jobs: WatchdogJobsRepository;
+  let home: string;
+
+  beforeEach(() => {
+    db = createDb(); migrate(db, ALL_MIGRATIONS);
+    repo = new QueueRepository(db, new EventBus(db), { validateRig: () => true, loadHumanRegistry: () => registry as never });
+    jobs = new WatchdogJobsRepository(db);
+    home = mkdtempSync(join(tmpdir(), "reminder-job-"));
+  });
+  afterEach(() => { db.close(); rmSync(home, { recursive: true, force: true }); });
+
+  const reminderJobs = () => jobs.listAll().filter((j) => j.policy === "human-reminder");
+  const saveSchedule = (backoffMinutes?: number[]) =>
+    saveConfig({ ...DEFAULT_CONFIG, ...(backoffMinutes ? { humanReminders: { backoffMinutes } } : {}) }, home);
+  const createAsk = (tags?: string[]) => repo.create({ sourceSession: "asker@r", destinationSession: `${HUMAN}@external`, body: "Choose",
+    summary: "Choose", humanIntent: "decision", nudge: false, ...(tags ? { tags } : {}) } as never);
+
+  it("a fresh daemon with no setting and no remind tag has no human-reminder job", () => {
+    reconcileHumanReminderJob(jobs, repo, home);
+    expect(reminderJobs()).toEqual([]);
+  });
+
+  it("registers the job once a rig schedule is set, and retires it when the setting goes off", () => {
+    saveSchedule([60]);
+    reconcileHumanReminderJob(jobs, repo, home);
+    reconcileHumanReminderJob(jobs, repo, home);
+    expect(reminderJobs().map((j) => j.state)).toEqual(["active"]);
+    saveSchedule();
+    reconcileHumanReminderJob(jobs, repo, home);
+    expect(reminderJobs().map((j) => j.state)).toEqual(["terminal"]);
+  });
+
+  it("registers the job for a row tagged remind, and keeps it off the setting going off while that row is pending", async () => {
+    saveSchedule([60]);
+    const row = await createAsk(["remind:2h"]);
+    reconcileHumanReminderJob(jobs, repo, home);
+    saveSchedule();
+    reconcileHumanReminderJob(jobs, repo, home);
+    expect(reminderJobs().map((j) => j.state)).toEqual(["active"]);
+    repo.update({ qitemId: row.qitemId, actorSession: "asker@r", state: "canceled", transitionNote: "no longer needed" });
+    reconcileHumanReminderJob(jobs, repo, home);
+    expect(reminderJobs().map((j) => j.state)).toEqual(["terminal"]);
+  });
+
+  it("registers again after a retirement, and leaves a job an operator stopped stopped", () => {
+    saveSchedule([60]);
+    reconcileHumanReminderJob(jobs, repo, home);
+    saveSchedule();
+    reconcileHumanReminderJob(jobs, repo, home);
+    saveSchedule([30]);
+    reconcileHumanReminderJob(jobs, repo, home);
+    const [, again] = reminderJobs();
+    expect(again?.state).toBe("active");
+    jobs.stop(again!.jobId);
+    reconcileHumanReminderJob(jobs, repo, home);
+    expect(reminderJobs().map((j) => j.state)).toEqual(["terminal", "stopped"]);
+  });
+
+  it("creating a row with --remind registers the job; a plain row does not", async () => {
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("queueRepo" as never, repo); c.set("eventBus" as never, new EventBus(db)); c.set("watchdogJobsRepo" as never, jobs);
+      await next();
+    });
+    app.route("/api/queue", queueRoutes());
+    const previous = process.env.OPENRIG_HOME;
+    process.env.OPENRIG_HOME = home;
+    const create = (tags?: string[]) => app.request("/api/queue/create", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sourceSession: "asker@r", destinationSession: `${HUMAN}@external`, body: "Choose", summary: "Choose",
+        humanIntent: "decision", nudge: false, ...(tags ? { tags } : {}) }) });
+    try {
+      expect((await create()).status).toBe(201);
+      expect(reminderJobs()).toEqual([]);
+      expect((await create(["remind:2h"])).status).toBe(201);
+      expect(reminderJobs().map((j) => j.state)).toEqual(["active"]);
+    } finally { if (previous === undefined) delete process.env.OPENRIG_HOME; else process.env.OPENRIG_HOME = previous; }
+  });
+
+  it("the policy ends its own job on a pass that finds nothing asking for reminders", async () => {
+    const policy = makeHumanReminderPolicy({ queueRepo: repo, home, registry: { loadHumanRegistry: () => registry as never }, dispatch: () => ({ ok: true }) });
+    expect(await policy.evaluate({} as never)).toMatchObject({ action: "terminal" });
+    saveSchedule([60]);
+    expect(await policy.evaluate({} as never)).toMatchObject({ action: "skip" });
   });
 });

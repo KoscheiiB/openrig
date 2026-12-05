@@ -242,6 +242,11 @@ export function slackCommand(deps: SlackDeps = {}): Command {
           effect: channelStateDigest(cur) === channelStateDigest(next) ? "no-op" : "applied" }),
       }, deps.home);
       log(`wrote ${result.value}; receipt ${result.receipt.id} (${result.receipt.effect})`);
+      if (opts.humanReminders !== undefined) {
+        try {
+          await clientFactory().post("/api/gateway/slack/human-reminders/reconcile", {}, { timeoutMs: 2000 });
+        } catch { /* the daemon reconciles the reminder job when it next starts */ }
+      }
       log(`Next: if you have no Slack app yet, start with ${MANIFEST_FIRST_STEP}. Then put SLACK_BOT_TOKEN / SLACK_APP_TOKEN in ${next.secretsEnvFile ?? "<--secrets-env-file> (0600)"}, then \`rig slack verify\`, then \`rig slack enable\`.`);
     });
 

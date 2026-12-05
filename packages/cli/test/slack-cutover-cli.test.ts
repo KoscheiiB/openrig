@@ -139,10 +139,15 @@ describe("S10 CLI cutover — config surfaces survive on the daemon-homed module
     const home = mkdtempSync(join(tmpdir(), "slack-reminders-"));
     homes.push(home);
     const logs: string[] = [];
-    const deps: SlackDeps = { home, log: message => logs.push(message), clientFactory: () => ({ get: async () => { throw new Error("offline"); } }) };
+    const posted: string[] = [];
+    const deps: SlackDeps = { home, log: message => logs.push(message), clientFactory: () => ({
+      get: async () => { throw new Error("offline"); },
+      post: async (path: string) => { posted.push(path); return { status: 200, data: {} } as never; },
+    }) };
     const saved = () => JSON.parse(readFileSync(join(home, "slack-connector.json"), "utf8"));
     await run(slackCommand(deps), ["setup", "--human-reminders", "1h,3h,8h"]);
     expect(saved().humanReminders).toEqual({ backoffMinutes: [60, 180, 480] });
+    expect(posted).toEqual(["/api/gateway/slack/human-reminders/reconcile"]);
     logs.length = 0;
     await run(slackCommand(deps), ["status"]);
     expect(logs.join("\n")).toContain("1h,3h,8h");

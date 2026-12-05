@@ -95,6 +95,8 @@ export interface SlackWireOpts {
   /** The host registry a hub forwards by (default: this home's hosts.yaml). */
   loadHostRegistry?: () => HostRegistryLoadResult;
   outboundIntervalMs?: number;
+  /** The clock quiet hours are read on (tests); the real time by default. */
+  now?: () => Date;
   inboundRetryIntervalMs?: number;
   inboundMaxConnects?: number;
   registry?: RegistrySurface;
@@ -358,6 +360,7 @@ export function selfMachineLabel(displayName: Pick<ResolvedSetting, "value" | "s
  *  configuration — that is an honest inert wire, not a boot failure. */
 export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
   const log = opts.log ?? (() => {});
+  const now = opts.now ?? (() => new Date());
   const cfg = loadConfig(opts.home);
   const ignored = unsupportedChannelMapFields(cfg);
   if (ignored.length) log(`slack channel map: IGNORING unsupported field(s) ${ignored.join(", ")} (written by a newer OpenRig?); \`rig slack status\` names them`);
@@ -457,7 +460,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     let quiet: ReturnType<typeof quietHoldFor>;
     let quietUnreadable: string | undefined;
     try {
-      quiet = quietHoldFor(opts.queueRepo.db, human.entityId, new Date());
+      quiet = quietHoldFor(opts.queueRepo.db, human.entityId, now());
     } catch (error) {
       if (!pastUnreadableQuiet) throw error;
       quiet = null;
@@ -1080,7 +1083,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     let quiet: ReturnType<typeof quietHoldFor>;
     let quietUnreadable: string | undefined;
     try {
-      quiet = recipient ? quietHoldFor(opts.queueRepo.db, recipient, new Date()) : null;
+      quiet = recipient ? quietHoldFor(opts.queueRepo.db, recipient, now()) : null;
     } catch (error) {
       if (relay) {
         // A relay's attempted digest (it may be in Slack) is retained: acked, the next flush would mint the ask again
@@ -1173,7 +1176,7 @@ export function buildSlackGatewayWire(opts: SlackWireOpts): GatewayWire {
     // acked; the reminder job dispatches the next one when it is due.
     if (p.humanReminder) {
       const own = threadMap.resolveOpenForConversation(p.destinationSession ?? "", p.sourceSession ?? "", p.qitemId);
-      if (relay || !own || (cfg.channelMap?.length && own.channel !== channelFor(p)) || !reminderMayPost(opts.queueRepo, p)) {
+      if (relay || !own || (cfg.channelMap?.length && own.channel !== channelFor(p)) || !reminderMayPost(opts.queueRepo, p, now())) {
         releaseRef(p.qitemId);
         return { ok: true as const };
       }

@@ -64,7 +64,9 @@ import { queryLimit, SQL_LIMIT_BOUND } from "./query-limit.js";
 import { delegateThread, isThreadDelegate, rootForRow, threadDelegationsFor } from "../domain/gateway/slack/thread-delegation.js";
 import { ThreadSeatMap } from "../domain/gateway/slack/thread-seat-map.js";
 import { getOpenRigHome } from "../openrig-compat.js";
-import { reminderSummary } from "../domain/policies/human-reminder.js";
+import { REMIND_TAG_PREFIX } from "../domain/gateway/slack/human-reminder-schedule.js";
+import type { WatchdogJobsRepository } from "../domain/watchdog-jobs-repository.js";
+import { reconcileHumanReminderJob, reminderSummary } from "../domain/policies/human-reminder.js";
 import { ThreadStatusCards } from "../domain/gateway/slack/status-cards.js";
 import { feedPerspective } from "../domain/feed-perspective.js";
 import { waitForQueueItem } from "../domain/queue-read-wait.js";
@@ -1475,6 +1477,13 @@ export function queueRoutes(): Hono {
       }
       // Response metadata only: CLI row JSON and same-id retry behavior stay unchanged.
       if (created !== undefined) c.header("X-OpenRig-Queue-Created", created ? "1" : "0");
+      if (item.tags?.some((tag) => tag.startsWith(REMIND_TAG_PREFIX))) {
+        const jobsRepo = c.get("watchdogJobsRepo" as never) as WatchdogJobsRepository | undefined;
+        if (jobsRepo) {
+          try { reconcileHumanReminderJob(jobsRepo, getRepo(c), getOpenRigHome(), (message) => console.warn(message)); }
+          catch (error) { console.warn(`[human-reminder] could not register the reminder job: ${(error as Error).message}`); }
+        }
+      }
       let responseItem = item;
       let parkWarning: Record<string, unknown> | undefined = item.parkWarning;
       let parkConfirmed = false;
