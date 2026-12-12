@@ -27,6 +27,37 @@ test('a missing executable and an invalid deadline cannot report success', async
   await assert.rejects(runWithDeadline([process.execPath], { timeoutMs: 0 }), /positive/);
 });
 
+
+test('deadline receipts distinguish natural exit 124 from a controller deadline', () => {
+  const root = mkdtempSync(join(process.cwd(), '.scenario-deadline-'));
+  try {
+    const receipt = join(root, 'termination.json');
+    const cases = [
+      { code: 124, reason: 'exit', command: [process.execPath, '-e', 'process.exit(124)'], seconds: '3' },
+      { code: 124, reason: 'deadline', command: [process.execPath, '-e', 'setInterval(()=>{},1000)'], seconds: '0.2' },
+      { code: 127, reason: 'spawn-error', command: ['/nonexistent/openrig-test-program'], seconds: '3' },
+    ];
+    for (const { code, reason, command, seconds } of cases) {
+      writeFileSync(receipt, '{"stale":true}');
+      const run = spawnSync(process.execPath, [resolve('scripts/scenario-executor.mjs'), 'timeout', seconds, '--receipt', receipt, ...command], {
+        encoding: 'utf8', timeout: 5000,
+      });
+      assert.equal(run.status, code, run.stderr);
+      const observed = JSON.parse(readFileSync(receipt, 'utf8'));
+      assert.equal(observed.exitCode, code);
+      assert.equal(observed.reason, reason);
+      assert.ok(observed.durationMs >= 0);
+      assert.equal(Object.hasOwn(observed, 'stale'), false);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('deadline rejects timers that Node cannot represent', async () => {
+  for (const options of [{ timeoutMs: Infinity }, { timeoutMs: 2147483648 }, { timeoutMs: 1000, killAfterMs: NaN }, { timeoutMs: 1000, killAfterMs: Infinity }]) {
+    await assert.rejects(runWithDeadline([process.execPath, '-e', 'process.exit(0)'], options), /positive finite deadline/);
+  }
+});
+
 test('the platform CLI queries a fake remote server and writes its actual receipt', () => {
   const root = mkdtempSync(join(process.cwd(), '.scenario-platform-'));
   try {
