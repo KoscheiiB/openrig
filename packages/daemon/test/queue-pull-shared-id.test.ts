@@ -209,7 +209,7 @@ describe("marker kinds through the ledger, retries and migration", () => {
   it("migration 209 preserves an existing marker and defaults to an unknown kind", () => {
     const legacy = new Database(":memory:");
     try {
-      migrate(legacy, ALL_MIGRATIONS.filter((migration) => !migration.name.startsWith("209_")));
+      migrate(legacy, ALL_MIGRATIONS.filter((migration) => migration.name !== "209_queue_erased_id_kind.sql"));
       stagePull(legacy, { qitemId: ID, receiver: "laptop", payload });
       legacy.prepare("INSERT INTO queue_erased_ids (qitem_id, erased_at, reason, origin_host_id) VALUES (?, ?, 'older', 'legacy')").run(ID, nowIso);
       migrate(legacy, ALL_MIGRATIONS);

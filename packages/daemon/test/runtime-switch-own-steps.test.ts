@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ClaudeCodeAdapter } from "../src/adapters/claude-code-adapter.js";
+import { claudeCredentialDenyRules } from "../src/adapters/kernel-authority.js";
 import { runtimeSwitchOwnStepRules } from "../src/domain/seat-runtime-switch-service.js";
 import type { TmuxAdapter } from "../src/adapters/tmux.js";
 import type { NodeBinding } from "../src/domain/runtime-adapter.js";
@@ -57,7 +58,8 @@ describe("a runtime switch's Claude successor runs its own switch steps without 
     await adapter.launchHarness(binding, { name });
     const permissions = settingsOf(sent[0]!).permissions!;
     expect(permissions.allow).toEqual(expect.arrayContaining([...own.allow, ...rules]));
-    expect(permissions.deny).toEqual(own.deny);
+    expect(permissions.deny).toEqual(expect.arrayContaining([...own.deny, ...claudeCredentialDenyRules()]));
+    expect(permissions.deny?.[0]).toBe(own.deny[0]);
   });
 
   it("an ordinary launch in Manual allows none of them", async () => {
