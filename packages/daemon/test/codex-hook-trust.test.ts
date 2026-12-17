@@ -131,7 +131,12 @@ it("preserves the actual status message in markerless activity-hook trust", () =
   const adapter = new CodexRuntimeAdapter({ tmux: mockTmux(), fsOps: fs, activityRelayPath: RELAY });
   adapter.ensureCodexActivityHooks();
   const output = fs._store[CONFIG]!;
-  expect(output).toBe(input.replace(stale.hash, own.hash));
+  // The original groups and native choices keep their positions; missing events are added after them.
+  expect(output.startsWith(input.replace(stale.hash, own.hash))).toBe(true);
+  const hooks = parseToml(output).hooks as Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+  for (const event of ["SessionStart", "UserPromptSubmit", "Stop", "PermissionRequest"]) {
+    expect(hooks[event]?.some(group => group.hooks.some(hook => hook.command === COMMAND))).toBe(true);
+  }
   adapter.ensureCodexActivityHooks();
   expect(fs._store[CONFIG]).toBe(output);
 });
@@ -361,15 +366,16 @@ describe("OPR.0.4.3.33 — provisioning-seam coupling (ensureCodexActivityHooks 
       makeAdapter(fs).ensureCodexActivityHooks();
       const written = fs._store[CONFIG]!;
       expect(() => parseToml(written)).not.toThrow();
-      // The release keys trust by the config file's resolved path; a quoted hash there is updated in place.
+      // The release keys trust by the config file's resolved path; a quoted hash there is updated in place, and the
+      // person's off choice, under whichever spelling it was recorded, is carried to that key.
       const canonical = computeCodexHookTrust("SessionStart", { keySource: sources.file, command: COMMAND, timeoutSec: 5 });
       expect(parseToml(written)).toMatchObject({ hooks: { state: { [canonical.key]: { trusted_hash: canonical.hash,
-        ...(source === "file" ? { enabled: false } : {}) } } } });
+        enabled: false } } } });
       expect(written).toContain(person);
     } finally { nativeRealpath.mockRestore(); }
   });
 
-  it("trusts only the resolved config path and leaves choices under other spellings as they are", () => {
+  it("trusts only the resolved config path and carries an off choice recorded under another spelling there", () => {
     const canonicalHome = nodePath.join("/resolved", "codex");
     const canonicalFile = nodePath.join("/storage", "source.toml");
     const parentSource = nodePath.join(canonicalHome, "config.toml");
@@ -391,9 +397,10 @@ describe("OPR.0.4.3.33 — provisioning-seam coupling (ensureCodexActivityHooks 
       if (!state || typeof state !== "object") throw new Error("missing state");
       for (const event of EVENTS) {
         const { key, hash } = computeCodexHookTrust(event, { keySource: canonicalFile, command: COMMAND, timeoutSec: 5 });
-        expect(Reflect.get(state, key)).toEqual({ trusted_hash: hash });
+        expect(Reflect.get(state, key)).toEqual({ trusted_hash: hash, ...(event === "Stop" ? { enabled: false } : {}) });
       }
-      // One key per hook: a choice recorded under another spelling is neither trusted nor carried.
+      // New trust goes only to the one key. The off choice under the resolved folder's spelling is carried there; the
+      // choices under other spellings stay as they are, untrusted.
       expect(Reflect.get(state, `${CONFIG}:stop:0:0`)).toEqual({ enabled: true });
       expect(Reflect.get(state, `${parentSource}:stop:0:0`)).toEqual({ enabled: false });
       expect(Object.keys(state)).toHaveLength(6);

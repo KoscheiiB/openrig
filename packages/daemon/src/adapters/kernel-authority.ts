@@ -11,6 +11,7 @@ import os from "node:os";
 import nodePath from "node:path";
 import { HOOK_BRIDGE_TIMEOUT_SECONDS } from "../domain/hook-bridge.js";
 import { composedSeatPermissionPolicy } from "../domain/claude-continuation-launch.js";
+import { durableNodeExecutable } from "../domain/durable-node-executable.js";
 
 import { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK, RECEIVING_AGENT_NO_ASK } from "../../assets/claude-permission-policies.cjs";
 export { KERNEL_CLAUDE_ALLOW, TEAM_CLAUDE_ALLOW, TEAM_CLAUDE_ASK, RECEIVING_AGENT_NO_ASK };
@@ -25,6 +26,8 @@ type LaunchChoice = Pick<NodeBinding, "kernelAuthority" | "teamPermissionDefault
   /** Where this seat's own login files are, when that isn't the daemon's home: its Claude config folder, its HOME and the
    *  token files OpenRig records for it. Their credential files are denied beside the home folder's. */
   credentialLocations?: CredentialLocations;
+  /** #3871: the seat's `claude_remote_control`, sent as `remoteControlAtStartup`; null/absent sends nothing. */
+  remoteControl?: boolean | null;
 };
 
 /** Slice 13: an opted-in Claude seat's hook bridge, merged into the session's one --settings value beside any hooks
@@ -33,7 +36,8 @@ type LaunchChoice = Pick<NodeBinding, "kernelAuthority" | "teamPermissionDefault
  *  which Claude Code sends instead of Stop when an API error ends the turn; UserPromptSubmit runs the quick turn marker. Each command is this daemon's node and the bundled script, quoted for the shell. */
 export function withHookBridge(args: string[], on: boolean, script = fileURLToPath(new URL("../../assets/claude-hook-bridge.cjs", import.meta.url))): string[] {
   if (!on || !existsSync(script)) return args;
-  const command = (mode: string) => [process.execPath, script, mode].map(shellQuote).join(" ");
+  const node = durableNodeExecutable();
+  const command = (mode: string) => [node, script, mode].map(shellQuote).join(" ");
   const waiter = { type: "command", command: command("waiter"), asyncRewake: true, timeout: HOOK_BRIDGE_TIMEOUT_SECONDS };
   const bridge: Record<string, unknown[]> = {
     SessionStart: [{ hooks: [waiter] }],
@@ -78,7 +82,7 @@ function claudeCommandSettings(kind: "kernel" | "team"): string[] {
   const permissions = { allow, ...(ask.length ? { ask } : {}) };
   const hook = fileURLToPath(new URL("../../assets/claude-team-permissions.cjs", import.meta.url));
   if (!existsSync(hook)) return ["--settings", JSON.stringify({ permissions })];
-  const command = [process.execPath, hook, kind].map(shellQuote).join(" ");
+  const command = [durableNodeExecutable(), hook, kind].map(shellQuote).join(" ");
   return ["--settings", JSON.stringify({
     permissions: { allow },
     hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command, timeout: 5 }] }] },
@@ -157,6 +161,12 @@ export function operationalLaunchArgs(runtime: string, choice: LaunchChoice): st
       const statusLine = choice.statusLine;
       args = withSettings(args, settings => ({ ...settings, statusLine }));
     }
+    if (typeof choice.remoteControl === "boolean") {
+      // Claude Code (2.1.334) reads this key from policy, then --settings, then user settings. A project or local
+      // `false` still wins over the launch's `true`.
+      const remoteControlAtStartup = choice.remoteControl;
+      args = withSettings(args, settings => ({ ...settings, remoteControlAtStartup }));
+    }
     const { block } = claudeAutoModeForLaunch(choice.claudeAutoMode);
     if (block !== undefined) {
       const autoMode = validateClaudeAutoMode(block);
@@ -165,6 +175,15 @@ export function operationalLaunchArgs(runtime: string, choice: LaunchChoice): st
     return args;
   }
   return choice.kernelAuthority ? [] : nonInterruptiveArgs(runtime, choice);
+}
+
+/** Adds allow rules to the launch's one --settings value, beside any already there. Native deny and ask rules still win. */
+export function withAllowRules(args: string[], rules: readonly string[] | undefined): string[] {
+  if (!rules?.length) return args;
+  return withSettings(args, settings => {
+    const permissions = (settings.permissions ?? {}) as { allow?: string[] };
+    return { ...settings, permissions: { ...permissions, allow: [...new Set([...(permissions.allow ?? []), ...rules])] } };
+  });
 }
 
 /** Rewrites the launch's one --settings value, or adds it. */
